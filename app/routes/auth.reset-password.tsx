@@ -8,23 +8,27 @@ import {
 } from "react-router";
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { prisma } from "../utils/db.server";
-import { hashPassword, hashToken } from "../utils/auth.server";
+import { clearSessionCookie, getSessionUser, hashPassword, hashToken, invalidateSession } from "../utils/auth.server";
 import { rateLimitResponse, recordFailure } from "../utils/rate-limit.server";
 import { Eye, EyeOff } from "lucide-react";
-import { AuthShell, authButton, authError, authInput, authLabel, authLink } from "../components/AuthShell";
+import { AuthShell, authButton, authError, authInfo, authInput, authLabel, authLink } from "../components/AuthShell";
 import { useState } from "react";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
   const token = url.searchParams.get("token");
-  if (!token) return data({ valid: false, token: "" });
+  if (!token) return data({ valid: false, token: "", signedInAs: null });
 
   const reset = await prisma.passwordReset.findUnique({ where: { token: hashToken(token) } });
   if (!reset || reset.expiresAt < new Date()) {
-    return data({ valid: false, token });
+    return data({ valid: false, token, signedInAs: null });
   }
 
-  return data({ valid: true, token });
+  // The link can belong to someone other than the person signed in here, e.g.
+  // an admin opening the invitation of a manager they just added.
+  const current = await getSessionUser(request);
+  const signedInAs = current && current.id !== reset.userId ? current.email : null;
+  return data({ valid: true, token, signedInAs });
 }
 
 export async function action({ request }: ActionFunctionArgs) {
@@ -66,11 +70,15 @@ export async function action({ request }: ActionFunctionArgs) {
     return data({ error: "This reset link has already been used." }, { status: 400 });
   }
 
-  return redirect("/auth/login?reset=1");
+  // End whatever session this browser still has. Otherwise the sign-in page
+  // would see it and open that account (an admin's dashboard, for instance)
+  // instead of asking for the password just set.
+  await invalidateSession(request);
+  return redirect("/auth/login?reset=1", { headers: { "Set-Cookie": clearSessionCookie() } });
 }
 
 export default function ResetPassword() {
-  const { valid, token } = useLoaderData<typeof loader>();
+  const { valid, token, signedInAs } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const navigation = useNavigation();
   const isSubmitting = navigation.state === "submitting";
@@ -89,6 +97,12 @@ export default function ResetPassword() {
         <Form method="post" className="space-y-5">
           <input type="hidden" name="token" value={token} />
           {actionData?.error && <div role="alert" className={authError}>{actionData.error}</div>}
+          {signedInAs && (
+            <p className={authInfo}>
+              You're signed in as <strong className="break-all">{signedInAs}</strong> in this browser. Saving this
+              password signs that account out here, so you can sign in with the new one.
+            </p>
+          )}
           <div>
             <label htmlFor="password" className={`${authLabel} mb-2`}>
               New Password
