@@ -5,6 +5,9 @@ import { prisma } from "../utils/db.server";
 import { requireUser } from "../utils/auth.server";
 import { computeCourseAccess, requireCourseAccess } from "../utils/access.server";
 import { recomputeCourseProgress } from "../utils/progress.server";
+import { saveFeedback } from "../utils/feedback.server";
+import type { Feedback } from "../utils/feedback";
+import { rateLimitResponse, recordAttempt } from "../utils/rate-limit.server";
 import { moduleIcon, GETTING_STARTED_ICON, isIntroModuleTitle } from "../utils/module-icons";
 import { parseOriginList, storylineDebug } from "../utils/storyline";
 
@@ -65,6 +68,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { HlsPlayer } from "../components/HlsPlayer";
 import { StorylinePlayer } from "../components/StorylinePlayer";
 import { LessonAutoAdvance } from "../components/LessonAutoAdvance";
+import { FeedbackNotice } from "../components/FeedbackNotice";
 import { useLessonAutoAdvance } from "../hooks/useLessonAutoAdvance";
 import { useEmbedPlayer } from "../hooks/useEmbedPlayer";
 import { playWithMutedFallback } from "../utils/video-playback";
@@ -601,6 +605,25 @@ export async function action({ request, params }: ActionFunctionArgs) {
     }
   }
 
+  // Answers from a Storyline feedback slide (see STORYLINE_INTEGRATION.md).
+  if (intent === "submit_feedback") {
+    const limited = rateLimitResponse("feedback", request, user.id);
+    if (limited) return limited;
+    recordAttempt("feedback", request, user.id);
+    try {
+      const saved = await saveFeedback({
+        userId: user.id,
+        courseId,
+        lessonId: String(formData.get("lessonId") || "") || null,
+        payload: String(formData.get("payload") || ""),
+      });
+      return saved.ok ? data({ ok: true }) : data({ error: saved.error }, { status: 400 });
+    } catch (error) {
+      console.error(`[course] failed to save feedback of user ${user.id} on course ${courseId}:`, error);
+      return data({ error: "We couldn't save your feedback. Please try again." }, { status: 500 });
+    }
+  }
+
   if (intent === "submit_quiz") {
     const quizId = formData.get("quizId") as string;
     const quizRows = await prisma.$queryRaw<any[]>`
@@ -781,7 +804,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
 }
 
 /**
- * A lesson-completion save that never reaches `action` (offline, a server
+ * A lesson-completion or feedback save that never reaches `action` (offline, a server
  * restart, a proxy's 502 page, an unexpected server error) would otherwise go
  * to the root ErrorBoundary and unmount the course player, Storyline session
  * included. Hand it back as an ordinary failure so the player can offer
@@ -790,14 +813,18 @@ export async function action({ request, params }: ActionFunctionArgs) {
  */
 export async function clientAction({ request, serverAction }: ClientActionFunctionArgs) {
   const intent = (await request.clone().formData()).get("intent");
-  if (intent !== "complete_lesson") return serverAction();
+  if (intent !== "complete_lesson" && intent !== "submit_feedback") return serverAction();
   try {
     return await serverAction();
   } catch (error) {
     // A redirect (expired session) or a 4xx (access revoked) is handled as before.
     if (error instanceof Response || (isRouteErrorResponse(error) && error.status < 500)) throw error;
     return data(
-      { error: "We couldn't reach the server to save your progress. Check your connection and try again." },
+      {
+        error: `We couldn't reach the server to ${
+          intent === "submit_feedback" ? "send your feedback" : "save your progress"
+        }. Check your connection and try again.`,
+      },
       { status: 503 },
     );
   }
@@ -1776,6 +1803,34 @@ export default function CourseViewer() {
     lessonCompletionFetcher.submit(fd, { method: "post" });
   };
 
+  // Feedback slide: save what the learner entered and say whether it arrived.
+  const feedbackFetcher = useFetcher<{ ok?: boolean; error?: string }>();
+  const [feedbackStatus, setFeedbackStatus] = useState<"sent" | "failed" | null>(null);
+  const lastFeedbackRef = useRef<{ lessonId: string; payload: string } | null>(null);
+  const sendFeedback = (entry: { lessonId: string; payload: string }) => {
+    lastFeedbackRef.current = entry;
+    setFeedbackStatus(null);
+    feedbackFetcher.submit({ intent: "submit_feedback", ...entry }, { method: "post" });
+  };
+  const handleFeedback = (feedback: Feedback) => {
+    const entry = { lessonId: currentLesson?.id ?? "", payload: JSON.stringify(feedback) };
+    const last = lastFeedbackRef.current;
+    // Storyline can post the same answers twice; only a failed send goes again.
+    const isRepeat = last !== null && last.lessonId === entry.lessonId && last.payload === entry.payload;
+    if (isRepeat && feedbackStatus !== "failed") return;
+    sendFeedback(entry);
+  };
+  useEffect(() => {
+    if (feedbackFetcher.state !== "idle" || !feedbackFetcher.data) return;
+    if (!feedbackFetcher.data.ok) {
+      setFeedbackStatus("failed");
+      return;
+    }
+    setFeedbackStatus("sent");
+    const timer = setTimeout(() => setFeedbackStatus(null), 5000);
+    return () => clearTimeout(timer);
+  }, [feedbackFetcher.state, feedbackFetcher.data]);
+
   const markLessonIncomplete = (lessonId: string) => {
     lessonDoneRef.current = null; // allow the watch handler to re-complete later
     autoAdvance.rearm("lesson marked incomplete"); // ...and Storyline's trigger
@@ -2456,6 +2511,11 @@ export default function CourseViewer() {
 
           {/* Video / Storyline / Quiz */}
           <div className={`flex-1 relative overflow-hidden ${currentQuiz ? "bg-gray-50 overflow-y-auto" : "bg-black"}`}>
+            <FeedbackNotice
+              status={feedbackStatus}
+              error={feedbackFetcher.data?.error}
+              onRetry={() => lastFeedbackRef.current && sendFeedback(lastFeedbackRef.current)}
+            />
 
             {/* Quiz player */}
             {currentQuiz && (
@@ -2480,6 +2540,7 @@ export default function CourseViewer() {
                     lessonId={currentLesson.id}
                     allowedOrigins={storylineOrigins}
                     onComplete={autoAdvance.handleCompletion}
+                    onFeedback={handleFeedback}
                   />
                 ) : isIframeVideo && videoSrc && (
                   <iframe
@@ -2561,6 +2622,7 @@ export default function CourseViewer() {
                     // with slides unseen); only a flat course, which has no
                     // lessons, turns it into course progress.
                     onComplete={currentLesson ? autoAdvance.handleCompletion : undefined}
+                    onFeedback={handleFeedback}
                     onProgress={hasModules ? undefined : (pct) => reportWatchProgress(Math.round(pct))}
                   />
                 ) : (

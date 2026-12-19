@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useMemo, useRef } from "react";
 import { parseStorylineMessage, storylineDebug } from "../utils/storyline";
+import type { Feedback } from "../utils/feedback";
 
 interface StorylinePlayerProps {
   /** Storyline iframe src (story.html URL or full embed URL) */
@@ -14,6 +15,8 @@ interface StorylinePlayerProps {
   onComplete?: (lessonId: string) => void;
   /** Called for a validated `{ type: "progress", percent }` message. */
   onProgress?: (percent: number) => void;
+  /** Called for a validated feedback-slide message. Can repeat, like onComplete. */
+  onFeedback?: (feedback: Feedback) => void;
   /**
    * Allowed origins for postMessage. The component always accepts the
    * `src` URL's origin. Pass extra hosts here if your Storyline content
@@ -47,6 +50,7 @@ export const StorylinePlayer = forwardRef<HTMLIFrameElement, StorylinePlayerProp
       lessonId,
       onComplete,
       onProgress,
+      onFeedback,
       allowedOrigins,
       title = "Storyline Course",
       className,
@@ -65,8 +69,8 @@ export const StorylinePlayer = forwardRef<HTMLIFrameElement, StorylinePlayerProp
     };
 
     // Latest callbacks, read by the listener without re-attaching it.
-    const handlersRef = useRef({ lessonId, onComplete, onProgress });
-    handlersRef.current = { lessonId, onComplete, onProgress };
+    const handlersRef = useRef({ lessonId, onComplete, onProgress, onFeedback });
+    handlersRef.current = { lessonId, onComplete, onProgress, onFeedback };
 
     // By value: a new array with the same hosts must not rebuild the listener.
     const extraOrigins = (allowedOrigins ?? []).join(",");
@@ -101,10 +105,13 @@ export const StorylinePlayer = forwardRef<HTMLIFrameElement, StorylinePlayerProp
           return;
         }
 
-        const { lessonId: id, onComplete: complete, onProgress: progress } = handlersRef.current;
+        const { lessonId: id, onComplete: complete, onProgress: progress, onFeedback: feedback } = handlersRef.current;
         if (message.kind === "completed") {
           storylineDebug("completion event received", { lessonId: id, origin: event.origin });
           complete?.(id);
+        } else if (message.kind === "feedback") {
+          storylineDebug("feedback received", { lessonId: id, origin: event.origin });
+          feedback?.(message.feedback);
         } else {
           progress?.(message.percent);
         }

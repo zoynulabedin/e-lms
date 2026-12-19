@@ -1,7 +1,10 @@
+import { normalizeFeedback, type Feedback } from "./feedback";
+
 /**
  * Storyline → LMS message contract.
  *
- * A published Storyline package only announces that its lesson has finished.
+ * A published Storyline package only announces that its lesson has finished, or
+ * hands over what the learner entered on a feedback slide.
  * The course player decides what that means: save progress, count down, and
  * open the next curriculum item. Storyline never carries an LMS URL. The
  * trigger authors add is documented in STORYLINE_INTEGRATION.md.
@@ -10,12 +13,16 @@
 /** `type` of the message a Storyline "Execute JavaScript" trigger posts. */
 export const STORYLINE_COMPLETED_TYPE = "STORYLINE_LESSON_COMPLETED";
 
+/** `type` of the message a feedback slide's Submit button posts. */
+export const STORYLINE_FEEDBACK_TYPE = "STORYLINE_FEEDBACK";
+
 /** Seconds the "Next lesson starts in…" countdown runs before opening it. */
 export const STORYLINE_AUTO_ADVANCE_SECONDS = 5;
 
 export type StorylineMessage =
   | { kind: "completed" }
-  | { kind: "progress"; percent: number };
+  | { kind: "progress"; percent: number }
+  | { kind: "feedback"; feedback: Feedback };
 
 /**
  * Reads a postMessage payload. Anything that is not one of these returns null,
@@ -23,13 +30,14 @@ export type StorylineMessage =
  *  - `{ type: "STORYLINE_LESSON_COMPLETED" }`  the current trigger
  *  - `{ action: "lessonComplete" }`            packages published before it
  *  - `{ type: "progress", percent }`           watch percentage (flat courses)
+ *  - `{ type: "STORYLINE_FEEDBACK", rating, comment, answers }`  a feedback slide
  * The same objects as JSON strings are accepted too; older triggers stringify.
  */
 export function parseStorylineMessage(data: unknown): StorylineMessage | null {
   let payload = data;
   if (typeof payload === "string") {
-    // A real message is a few dozen characters; don't parse arbitrary blobs.
-    if (payload.length > 1_000) return null;
+    // Even a long feedback comment fits; don't parse arbitrary blobs.
+    if (payload.length > 20_000) return null;
     try {
       payload = JSON.parse(payload);
     } catch {
@@ -40,6 +48,10 @@ export function parseStorylineMessage(data: unknown): StorylineMessage | null {
   const msg = payload as Record<string, unknown>;
   if (msg.type === STORYLINE_COMPLETED_TYPE || msg.action === "lessonComplete") {
     return { kind: "completed" };
+  }
+  if (msg.type === STORYLINE_FEEDBACK_TYPE) {
+    const feedback = normalizeFeedback(msg);
+    return feedback && { kind: "feedback", feedback };
   }
   if (msg.type === "progress" && typeof msg.percent === "number" && Number.isFinite(msg.percent)) {
     return { kind: "progress", percent: Math.min(100, Math.max(0, msg.percent)) };

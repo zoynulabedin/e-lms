@@ -49,6 +49,7 @@ export default [
 
   // ─── Reports CSV export ─────────────────────────────────────────────
   route("reports/export", "routes/reports.export.tsx"),
+  route("feedback/export", "routes/feedback.export.tsx"),
 
   // ─── Cloudinary image upload ─────────────────────────────────────────
   route("upload", "routes/upload.tsx"),
@@ -71,6 +72,7 @@ export default [
     route("settings", "routes/settings.tsx"),
     route("certificate-design", "routes/certificate-design.tsx"),
     route("quiz-review", "routes/quiz-review.tsx"),
+    route("feedback", "routes/feedback.tsx"),
   ]),
 
   // ─── Fallbacks (must stay last) ─────────────────────────────────────────

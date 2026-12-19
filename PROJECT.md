@@ -136,6 +136,8 @@ npm run migrate:deploy  # Apply migrations in production
 | `quiz-review.tsx` | `/quiz-review` | Review quiz attempts and grade essays |
 | `reports.tsx` | `/reports` | Completion analytics and progress reports |
 | `reports.export.tsx` | `/reports/export` | Export reports to PDF or CSV |
+| `feedback.tsx` | `/feedback` | Learner feedback from Storyline feedback slides |
+| `feedback.export.tsx` | `/feedback/export` | Export learner feedback to CSV |
 | `upload.tsx` | `/upload` | Upload course media to Cloudinary |
 
 ### API Routes (server-only loaders/actions)

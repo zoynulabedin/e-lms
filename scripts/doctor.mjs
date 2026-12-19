@@ -162,6 +162,8 @@ try {
   await tryQuery('columns License organization seat', 'SELECT "organizationId", "assignedEmail", "invitedAt" FROM "License" LIMIT 1');
   await tryQuery('column Course."shopifyBundleProductIds"', 'SELECT "shopifyBundleProductIds" FROM "Course" LIMIT 1');
   await tryQuery('columns ShopifyOrder reconciliation', 'SELECT "financialStatus", "totalPrice", "lineItems", "organizationId", "lastSyncedAt" FROM "ShopifyOrder" LIMIT 1');
+  // 2026-12 learner feedback (migration 20261219120000_course_feedback)
+  await tryQuery('table "CourseFeedback"', 'SELECT 1 FROM "CourseFeedback" LIMIT 1');
   // Without these the Resources page and the certificate designer degrade to
   // empty rather than erroring, which looks like "the feature does nothing".
   await tryQuery('table "CourseResource"', 'SELECT 1 FROM "CourseResource" LIMIT 1');

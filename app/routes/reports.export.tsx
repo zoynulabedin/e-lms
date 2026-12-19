@@ -2,6 +2,7 @@ import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { prisma } from "../utils/db.server";
 import { requireAdmin } from "../utils/auth.server";
 import { revokeReasonLabel } from "../utils/license";
+import { csvCell } from "../utils/csv";
 
 /**
  * GET /reports/export
@@ -19,14 +20,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
     },
     orderBy: { createdAt: "desc" },
   });
-
-  // Quote every cell and neutralise spreadsheet formula injection: a user can
-  // name themselves "=HYPERLINK(...)" and Excel would execute it on open.
-  const csvCell = (v: unknown) => {
-    let str = String(v ?? "");
-    if (/^[=+\-@\t\r]/.test(str)) str = "'" + str;
-    return `"${str.replace(/"/g, '""')}"`;
-  };
 
   const header = [
     "License Key",

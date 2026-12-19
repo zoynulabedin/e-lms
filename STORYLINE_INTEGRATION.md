@@ -113,8 +113,8 @@ The LMS acts on a message only if **all** of these hold:
    Messages from other frames, tabs or browser extensions are ignored.
 2. Its origin is the origin of the lesson's **embed URL**, or one listed in
    `STORYLINE_ALLOWED_ORIGINS`.
-3. Its payload is exactly `{ type: "STORYLINE_LESSON_COMPLETED" }`, or the
-   older `{ action: "lessonComplete" }`. A JSON string of either is also
+3. Its payload is exactly `{ type: "STORYLINE_LESSON_COMPLETED" }`, the
+   older `{ action: "lessonComplete" }`, or a feedback message (section 9). A JSON string of either is also
    accepted.
 4. The lesson it belongs to is still the lesson on screen, so a late message
    from a lesson being left is ignored.
@@ -275,3 +275,44 @@ button. This applies to MP4, HLS, YouTube and Vimeo lessons.
 
 MP4 lessons still count as complete at 95 % watched, as before. The end of
 the video only adds the countdown.
+
+## 9. Feedback slide
+
+A Storyline slide can hand the learner's feedback to the LMS. Admins read it at
+**Admin → Feedback**, filter it by course and download it as CSV.
+
+1. On the feedback slide, store the answers in variables: a number from 1 to 5
+   in `FeedbackRating`, and a text entry in `FeedbackComment`. Either one alone
+   is enough.
+2. On the slide's **Submit** button, add a trigger: **Execute JavaScript**, when
+   the **user clicks**. Keep it above any trigger that leaves the slide:
+
+```javascript
+var p = GetPlayer();
+window.parent.postMessage({
+  type: "STORYLINE_FEEDBACK",
+  rating: p.GetVar("FeedbackRating"),
+  comment: p.GetVar("FeedbackComment")
+}, "*");
+```
+
+3. **Publish → Web** and upload the output. The script does not run in Preview.
+
+For more questions, add `answers` with the question as the label:
+
+```javascript
+answers: { "What was most useful?": p.GetVar("MostUseful") }
+```
+
+What the LMS does with it:
+
+- The message passes the same window and origin checks as a completion
+  (section 4). The server also checks the learner's licence and the lesson.
+- The learner sees *Thank you! Your feedback was sent.* If saving fails, the
+  lesson keeps playing and **Try again** is offered.
+- Feedback with nothing filled in is ignored. The same answers sent twice for
+  one lesson are stored once; different answers later are a new entry.
+- A rating that is not a number from 1 to 5 (such as "Excellent") is kept as a
+  written answer and left out of the average.
+- Feedback does not complete the lesson. The completion trigger (section 1) is
+  still needed, and both can be on the same slide.

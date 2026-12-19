@@ -69,6 +69,7 @@ model User {
   passwordResets PasswordReset[]
   sessions       UserSession[]
   quizAttempts   QuizAttempt[]
+  feedback       CourseFeedback[]
 
   // Two-step verification (TOTP authenticator app). Required for ADMIN,
   // optional for learners. The secret is stored AES-256-GCM encrypted
@@ -218,6 +219,29 @@ model GlossaryTerm {
   updatedAt  DateTime @updatedAt
 
   @@index([courseId, term])
+}
+
+// ─── Learner feedback ─────────────────────────────────────────────────────────
+// What a learner sent from a course's Storyline feedback slide; admins read it
+// at /feedback. `dedupeKey` is a hash of who, where and what, so a trigger that
+// fires twice (or a retry) stores one row.
+model CourseFeedback {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  courseId  String
+  course    Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  lessonId  String? // the lesson holding the slide; null on a course without lessons
+  lesson    Lesson?  @relation(fields: [lessonId], references: [id], onDelete: SetNull)
+  rating    Int? // 1-5
+  comment   String?
+  answers   Json? // [{ question, answer }] for any further questions
+  dedupeKey String   @unique
+  createdAt DateTime @default(now())
+
+  @@index([courseId, createdAt])
+  @@index([userId])
+  @@index([lessonId])
 }
 
 // ─── Watch & Learn video (student dashboard) ──────────────────────────────────
@@ -411,6 +435,7 @@ model Course {
   modules           Module[]
   resources         CourseResource[]
   glossary          GlossaryTerm[]
+  feedback          CourseFeedback[]
   certificateTemplate CertificateTemplate?
 }
 
@@ -451,6 +476,7 @@ model Lesson {
   updatedAt      DateTime         @updatedAt
   lessonProgress LessonProgress[]
   resources      CourseResource[]
+  feedback       CourseFeedback[]
 
   @@index([moduleId])
 }
