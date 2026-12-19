@@ -158,6 +158,14 @@ export async function consumeRecoveryCode(userId: string, code: string): Promise
 }
 
 /**
+ * Gives back a recovery code used by a sign-in that was then refused (device
+ * limit). Only for a code consumeRecoveryCode has just accepted.
+ */
+export async function restoreRecoveryCode(userId: string, code: string): Promise<void> {
+  await prisma.mfaRecoveryCode.updateMany({ where: { userId, codeHash: recoveryHash(code) }, data: { usedAt: null } });
+}
+
+/**
  * Checks an authenticator code against the user's stored secret and records
  * the step, so the same code can't be used again (also not by a parallel
  * request: the update is conditional on the previous step).
@@ -174,6 +182,20 @@ export async function verifyUserTotp(userId: string, code: string): Promise<bool
     data: { mfaLastStep: step },
   });
   return r.count === 1;
+}
+
+/**
+ * Gives back an authenticator code used by a sign-in that was then refused
+ * (device limit), so it works again while the app still shows it. Only that
+ * code: earlier ones stay used, and nothing changes if a newer code has been
+ * accepted since.
+ */
+export async function undoUserTotp(userId: string, code: string): Promise<void> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { mfaSecret: true, mfaLastStep: true } });
+  const secret = user?.mfaSecret ? decryptSecret(user.mfaSecret) : null;
+  const last = user?.mfaLastStep;
+  if (!secret || last == null || totpCode(secret, last) !== code.replace(/\s+/g, "")) return;
+  await prisma.user.updateMany({ where: { id: userId, mfaLastStep: last }, data: { mfaLastStep: last - 1 } });
 }
 
 export async function disableMfa(userId: string): Promise<void> {

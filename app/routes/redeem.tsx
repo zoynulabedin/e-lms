@@ -22,7 +22,7 @@ import {
   DeviceLimitError,
   type SignInUser,
 } from "../utils/sign-in.server";
-import { Key, CheckCircle2, AlertCircle, BookOpen, ShieldAlert, Info } from "lucide-react";
+import { CheckCircle2, AlertCircle, BookOpen, ShieldAlert, Info } from "lucide-react";
 import { rateLimitResponse, recordFailure } from "../utils/rate-limit.server";
 import { emailDomainError, emailFormatError, nameError, normalizeName, passwordError } from "../utils/registration.server";
 import { isPlaceholderEmail, normalizeLicenseKey } from "../utils/license";
@@ -32,6 +32,16 @@ import {
   ensureEnrollment,
 } from "../utils/license.server";
 import { useState } from "react";
+import {
+  AuthShell,
+  authButton,
+  authButtonPlain,
+  authError,
+  authInput,
+  authLabel,
+  authLink,
+  authWarning,
+} from "../components/AuthShell";
 
 const TOO_MANY_ATTEMPTS = "Too many attempts. Please wait a few minutes and try again.";
 const ACCOUNT_EXISTS =
@@ -368,242 +378,228 @@ export default function Redeem() {
     actionData && "deviceLimit" in actionData ? ((actionData.deviceLimit as { email?: string } | undefined)?.email ?? null) : null;
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-brand-navy-dark via-brand-green-dark to-brand-navy-dark flex items-center justify-center p-4">
-      <div className="w-full max-w-lg">
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-14 h-14 bg-brand-navy rounded-2xl mb-4 shadow-lg shadow-brand-navy-dark/50">
-            <Key className="text-white w-7 h-7" />
-          </div>
-          <h1 className="text-2xl font-bold text-white">Redeem Your License</h1>
-          <p className="text-slate-400 mt-1 text-sm">
-            Enter your license key to unlock your course
+    <AuthShell title="Redeem Your License" subtitle="Enter your license key to unlock your course">
+      {/* Already enrolled: the "You Already Have Access!" notice from the
+          client's acceptance document, with the way into the dashboard. */}
+      {actionData?.error && ownedCourseId && (
+        <div role="status" className="mb-5 rounded-xl border border-sky-700/25 bg-sky-50 px-5 py-4">
+          <p className="flex items-center gap-2 font-bold text-[#0e2341]">
+            <Info size={17} className="shrink-0 text-sky-700" /> You Already Have Access!
           </p>
+          <p className="mt-2 text-sm">{actionData.error}</p>
+          <Link
+            to="/student"
+            className={`mt-4 ${authButton}`}
+          >
+            Go to My Dashboard
+          </Link>
+          <p className="mt-3 text-xs text-slate-600">This key was not used - you can give it to someone else.</p>
         </div>
+      )}
+      {actionData?.error && !ownedCourseId && (
+        <div role="alert" className={`mb-5 flex items-start gap-3 ${authError}`}>
+          <AlertCircle size={16} className="shrink-0 mt-0.5" />
+          <div>
+            {actionData.error}
+            {deviceLimitEmail && (
+              <Form method="post" action="/auth/release-devices" reloadDocument className="mt-2">
+                <input type="hidden" name="intent" value="request" />
+                <input type="hidden" name="email" value={deviceLimitEmail} />
+                <button type="submit" className={`text-left ${authLink}`}>
+                  Email me a link to sign out my other devices
+                </button>
+              </Form>
+            )}
+          </div>
+        </div>
+      )}
 
-        <div className="bg-white/5 backdrop-blur-md border border-white/10 rounded-2xl p-8 shadow-2xl">
-          {/* Already enrolled: the "You Already Have Access!" notice from the
-              client's acceptance document, with the way into the dashboard. */}
-          {actionData?.error && ownedCourseId && (
-            <div role="status" className="rounded-xl border border-white/15 bg-black/60 px-5 py-4 mb-5">
-              <p className="flex items-center gap-2 font-semibold text-white">
-                <Info size={17} className="shrink-0 text-sky-400" /> You Already Have Access!
+      {/* Step 1: enter key first if not pre-filled (or the key was not found) */}
+      {!status && (
+        <Form method="get" className="space-y-5">
+          {loaderError && (
+            <div role="alert" className={`flex items-center gap-2 ${authError}`}>
+              <AlertCircle size={15} className="shrink-0" />
+              {loaderError}
+            </div>
+          )}
+          {key && !loaderError && (
+            <div role="alert" className={`flex items-center gap-2 ${authError}`}>
+              <AlertCircle size={15} className="shrink-0" />
+              <span>
+                We couldn't find a license with the key <span className="font-mono">{key}</span>. Check for typos and try again.
+              </span>
+            </div>
+          )}
+          <div>
+            <label
+              htmlFor="key-input"
+              className={`${authLabel} mb-2`}
+            >
+              License Key
+            </label>
+            {/* No pattern: "lic abcd efgh jkmn" is fine, the server normalises it. */}
+            <input
+              id="key-input"
+              name="key"
+              type="text"
+              required
+              defaultValue={key}
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              className={`${authInput} font-mono tracking-widest uppercase`}
+              placeholder="LIC-XXXX-XXXX-XXXX"
+            />
+          </div>
+          <button
+            type="submit"
+            className={authButton}
+          >
+            Look up key
+          </button>
+        </Form>
+      )}
+
+      {/* Verified license + registration form */}
+      {status === "PENDING" && (
+        <div className="space-y-6">
+          <div className="flex items-start gap-3 rounded-lg border border-green-600/20 bg-green-600/10 p-4">
+            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-brand-green" />
+            <div>
+              <p className="text-sm font-bold text-green-900">
+                Valid license key!
               </p>
-              <p className="text-sm text-white/85 mt-2">{actionData.error}</p>
-              <Link
-                to="/student"
-                className="mt-4 flex w-full items-center justify-center rounded-full bg-white/90 hover:bg-white text-brand-navy-deeper text-sm font-semibold py-2.5"
-              >
-                Go to My Dashboard
-              </Link>
-              <p className="text-xs text-white/50 mt-3">This key was not used - you can give it to someone else.</p>
+              <p className="mt-0.5 flex items-center gap-1 text-sm text-green-900">
+                <BookOpen size={12} /> {courseTitle}
+              </p>
+              <code className="mt-1 block font-mono text-xs text-green-800">
+                {key}
+              </code>
             </div>
-          )}
-          {actionData?.error && !ownedCourseId && (
-            <div className="flex items-start gap-3 bg-red-500/10 border border-red-500/20 text-red-400 rounded-lg px-4 py-3 text-sm mb-5">
-              <AlertCircle size={16} className="shrink-0 mt-0.5" />
-              <div>
-                {actionData.error}
-                {deviceLimitEmail && (
-                  <Form method="post" action="/auth/release-devices" reloadDocument className="mt-2">
-                    <input type="hidden" name="intent" value="request" />
-                    <input type="hidden" name="email" value={deviceLimitEmail} />
-                    <button type="submit" className="font-medium text-brand-mustard hover:underline">
-                      Email me a link to sign out my other devices
-                    </button>
-                  </Form>
-                )}
-              </div>
-            </div>
-          )}
+          </div>
 
-          {/* Step 1: enter key first if not pre-filled (or the key was not found) */}
-          {!status && (
-            <Form method="get" className="space-y-5">
-              {loaderError && (
-                <div className="flex items-center gap-2 bg-red-500/10 border border-red-500/20 text-red-300 rounded-lg px-4 py-3 text-sm">
-                  <AlertCircle size={15} className="shrink-0" />
-                  {loaderError}
-                </div>
+          {user ? (
+            // Already logged in → just redeem
+            <Form method="post" reloadDocument onSubmit={() => setIsSubmitting(true)} className="space-y-4">
+              <input type="hidden" name="key" value={key} />
+              <input type="hidden" name="intent" value="redeem_existing" />
+              {isAdmin && (
+                // Usually a customer's link opened from the admin side: one
+                // click would spend their key, so make it a deliberate choice.
+                <>
+                  <div className={`flex items-start gap-3 ${authWarning}`}>
+                    <ShieldAlert size={16} className="mt-0.5 shrink-0" />
+                    <p>
+                      You're signed in as an admin. Activating uses this key up for your admin
+                      account, so the customer can't use it. Sign out first to redeem it as a
+                      student.
+                    </p>
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-2.5 text-sm">
+                    <input
+                      type="checkbox"
+                      name="confirmAdmin"
+                      value="1"
+                      required
+                      className="w-4 h-4 rounded accent-brand-green"
+                    />
+                    Use this key for my admin account
+                  </label>
+                </>
               )}
-              {key && !loaderError && (
-                <div className="flex items-center gap-2 bg-red-500/10 border border-red-500/20 text-red-300 rounded-lg px-4 py-3 text-sm">
-                  <AlertCircle size={15} className="shrink-0" />
-                  <span>
-                    We couldn't find a license with the key <span className="font-mono">{key}</span>. Check for typos and try again.
-                  </span>
-                </div>
-              )}
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className={authButtonPlain}
+              >
+                {isSubmitting ? "Activating…" : `Activate as ${user.email}`}
+              </button>
+            </Form>
+          ) : (
+            // Create account & redeem
+            <Form method="post" reloadDocument onSubmit={() => setIsSubmitting(true)} className="space-y-4">
+              <input type="hidden" name="key" value={key} />
+              <p className="text-sm">
+                Create an account to access your course:
+              </p>
               <div>
-                <label
-                  htmlFor="key-input"
-                  className="block text-sm font-medium text-slate-300 mb-1.5"
-                >
-                  License Key
+                <label className={`${authLabel} mb-2`}>
+                  Full Name
                 </label>
-                {/* No pattern: "lic abcd efgh jkmn" is fine, the server normalises it. */}
                 <input
-                  id="key-input"
-                  name="key"
+                  name="name"
                   type="text"
                   required
-                  defaultValue={key}
-                  autoComplete="off"
-                  autoCapitalize="characters"
-                  spellCheck={false}
-                  className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-navy text-sm transition uppercase tracking-widest font-mono"
-                  placeholder="LIC-XXXX-XXXX-XXXX"
+                  className={authInput}
+                  placeholder="Jane Smith"
+                />
+              </div>
+              <div>
+                <label className={`${authLabel} mb-2`}>
+                  Email
+                </label>
+                <input
+                  name="email"
+                  type="email"
+                  defaultValue={prefillEmail}
+                  required
+                  className={authInput}
+                  placeholder="you@example.com"
+                />
+              </div>
+              <div>
+                <label className={`${authLabel} mb-2`}>
+                  Password
+                </label>
+                <input
+                  name="password"
+                  type="password"
+                  required
+                  minLength={8}
+                  className={authInput}
+                  placeholder="Min. 8 characters"
                 />
               </div>
               <button
                 type="submit"
-                className="w-full bg-brand-navy hover:bg-brand-navy-dark text-white font-semibold py-2.5 rounded-lg transition-colors text-sm"
+                disabled={isSubmitting}
+                className={authButton}
               >
-                Look up key
+                {isSubmitting
+                  ? "Activating…"
+                  : "Create account & activate course"}
               </button>
+              <p className="text-center text-sm">
+                Already have an account?{" "}
+                <Link
+                  to={`/auth/login?redirect=${encodeURIComponent(`/redeem?key=${encodeURIComponent(key)}`)}`}
+                  className={authLink}
+                >
+                  Sign in
+                </Link>
+              </p>
             </Form>
           )}
-
-          {/* Verified license + registration form */}
-          {status === "PENDING" && (
-            <div className="space-y-6">
-              <div className="bg-green-500/10 border border-green-500/20 rounded-lg p-4 flex items-start gap-3">
-                <CheckCircle2 className="text-green-400 w-5 h-5 shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-green-300 font-semibold text-sm">
-                    Valid license key!
-                  </p>
-                  <p className="text-green-400/80 text-xs mt-0.5 flex items-center gap-1">
-                    <BookOpen size={12} /> {courseTitle}
-                  </p>
-                  <code className="text-green-300/60 text-xs font-mono mt-1 block">
-                    {key}
-                  </code>
-                </div>
-              </div>
-
-              {user ? (
-                // Already logged in → just redeem
-                <Form method="post" reloadDocument onSubmit={() => setIsSubmitting(true)} className="space-y-4">
-                  <input type="hidden" name="key" value={key} />
-                  <input type="hidden" name="intent" value="redeem_existing" />
-                  {isAdmin && (
-                    // Usually a customer's link opened from the admin side: one
-                    // click would spend their key, so make it a deliberate choice.
-                    <>
-                      <div className="flex items-start gap-3 bg-brand-mustard/15 border border-brand-mustard/40 text-slate-200 rounded-lg px-4 py-3 text-sm">
-                        <ShieldAlert size={16} className="text-brand-mustard shrink-0 mt-0.5" />
-                        <p>
-                          You're signed in as an admin. Activating uses this key up for your admin
-                          account, so the customer can't use it. Sign out first to redeem it as a
-                          student.
-                        </p>
-                      </div>
-                      <label className="flex items-center gap-2.5 text-sm text-slate-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          name="confirmAdmin"
-                          value="1"
-                          required
-                          className="w-4 h-4 rounded accent-brand-mustard"
-                        />
-                        Use this key for my admin account
-                      </label>
-                    </>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="w-full bg-brand-navy hover:bg-brand-navy-dark disabled:opacity-60 text-white font-semibold py-2.5 rounded-lg transition-colors text-sm"
-                  >
-                    {isSubmitting ? "Activating…" : `Activate as ${user.email}`}
-                  </button>
-                </Form>
-              ) : (
-                // Create account & redeem
-                <Form method="post" reloadDocument onSubmit={() => setIsSubmitting(true)} className="space-y-4">
-                  <input type="hidden" name="key" value={key} />
-                  <p className="text-slate-400 text-sm">
-                    Create an account to access your course:
-                  </p>
-                  <div>
-                    <label className="block text-sm font-medium text-slate-300 mb-1.5">
-                      Full Name
-                    </label>
-                    <input
-                      name="name"
-                      type="text"
-                      required
-                      className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-navy text-sm"
-                      placeholder="Jane Smith"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-slate-300 mb-1.5">
-                      Email
-                    </label>
-                    <input
-                      name="email"
-                      type="email"
-                      defaultValue={prefillEmail}
-                      required
-                      className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-navy text-sm"
-                      placeholder="you@example.com"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-slate-300 mb-1.5">
-                      Password
-                    </label>
-                    <input
-                      name="password"
-                      type="password"
-                      required
-                      minLength={8}
-                      className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-navy text-sm"
-                      placeholder="Min. 8 characters"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="w-full bg-brand-navy hover:bg-brand-navy-dark disabled:opacity-60 text-white font-semibold py-2.5 rounded-lg transition-colors text-sm"
-                  >
-                    {isSubmitting
-                      ? "Activating…"
-                      : "Create account & activate course"}
-                  </button>
-                  <p className="text-center text-xs text-slate-500">
-                    Already have an account?{" "}
-                    <Link
-                      to={`/auth/login?redirect=${encodeURIComponent(`/redeem?key=${encodeURIComponent(key)}`)}`}
-                      className="text-brand-mustard hover:text-brand-mustard"
-                    >
-                      Sign in
-                    </Link>
-                  </p>
-                </Form>
-              )}
-            </div>
-          )}
-
-          {status && status !== "PENDING" && (
-            <div className="text-center space-y-3">
-              <AlertCircle className="mx-auto text-red-400 w-10 h-10" />
-              <p className="text-white font-semibold">
-                {status === "REVOKED"
-                  ? "This license has been revoked."
-                  : "This license has already been redeemed."}
-              </p>
-              <Link
-                to="/auth/login"
-                className="inline-block text-brand-mustard hover:text-brand-mustard text-sm font-medium"
-              >
-                Sign into your account →
-              </Link>
-            </div>
-          )}
         </div>
-      </div>
-    </div>
+      )}
+
+      {status && status !== "PENDING" && (
+        <div className="text-center space-y-3">
+          <AlertCircle className="mx-auto h-10 w-10 text-red-700" />
+          <p className="font-bold text-[#0e2341]">
+            {status === "REVOKED"
+              ? "This license has been revoked."
+              : "This license has already been redeemed."}
+          </p>
+          <Link
+            to="/auth/login"
+            className={`inline-block text-sm ${authLink}`}
+          >
+            Sign into your account →
+          </Link>
+        </div>
+      )}
+    </AuthShell>
   );
 }

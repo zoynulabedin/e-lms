@@ -765,6 +765,7 @@ export async function sendReleaseDevicesEmail({ to, token }: { to: string; token
       "Sign Out Your Other Devices",
       `<p style="margin:0 0 12px;">Your account is signed in on the maximum number of devices. Use the button below to sign out of all of them, then sign in on the device you want to use now.</p>
        ${button(url, "Sign out my other devices")}
+       <p style="margin:0 0 16px;font-size:13px;color:#6b7280;">Button not working? Copy and paste this link into your browser:<br/><a href="${esc(url)}" style="color:#1D375F;word-break:break-all;">${esc(url)}</a></p>
        <p style="margin:0;font-size:13px;color:#6b7280;">The link expires in 30 minutes and works once. If you didn't ask for it, ignore this email - nothing changes.</p>`,
     ),
   });

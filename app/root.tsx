@@ -12,6 +12,7 @@ import { useMemo } from "react";
 
 import type { Route } from "./+types/root";
 import "./app.css";
+import { AuthShell, authButton, authLink } from "./components/AuthShell";
 
 export function headers() {
   return {
@@ -171,66 +172,41 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
     console.error(`[app] ${errorId} error at ${where}:`, error);
   }, [errorId, isUnexpected, location.pathname, location.search, error]);
 
-  const statusColors: Record<number, string> = {
-    404: "text-blue-400",
-    401: "text-yellow-400",
-    403: "text-yellow-400",
-    500: "text-red-400",
-  };
-  const statusColor = statusColors[status] || "text-red-400";
-
   return (
-    <main className="min-h-screen bg-linear-to-br from-brand-navy-dark via-brand-navy to-brand-navy-dark flex items-center justify-center p-6">
-      <div className="w-full max-w-lg text-center">
-        {/* Status code */}
-        <p className={`text-8xl font-black mb-4 ${statusColor}`}>{status}</p>
-
-        {/* Title */}
-        <h1 className="text-2xl font-bold text-white mb-3">{title}</h1>
-
-        {/* Message */}
-        <p className="text-slate-400 text-sm mb-4 leading-relaxed">{message}</p>
+    <AuthShell wide title={title} subtitle={message}>
+      <div className="space-y-5 text-center">
+        <p className="text-sm font-bold tracking-[0.06em] text-slate-600 uppercase">Error {status}</p>
 
         {/* Reference for support */}
         {isUnexpected && (
-          <p className="text-slate-500 text-xs mb-8">
+          <p className="text-xs text-slate-600">
             Reference:{" "}
-            <code className="font-mono text-slate-400 bg-white/5 border border-white/10 rounded px-1.5 py-0.5">
+            <code className="rounded border border-[#d4cec8] bg-white/70 px-1.5 py-0.5 font-mono text-slate-800">
               {errorId}
             </code>
-            <span className="block mt-1">Quote this code when reporting the problem.</span>
+            <span className="mt-1 block">Quote this code when reporting the problem.</span>
           </p>
         )}
-        {!isUnexpected && <div className="mb-8" />}
 
-        {/* Actions */}
-        <div className="flex items-center justify-center gap-3">
-          <button
-            onClick={() => navigate(-1)}
-            className="px-5 py-2.5 rounded-lg border border-white/10 text-slate-300 text-sm font-medium hover:bg-white/5 transition-colors"
-          >
-            ← Go back
-          </button>
-          <button
-            onClick={() => navigate("/")}
-            className="px-5 py-2.5 rounded-lg bg-brand-navy text-white text-sm font-medium hover:bg-brand-navy-dark transition-colors"
-          >
-            Go to dashboard
-          </button>
-        </div>
+        <button type="button" onClick={() => navigate("/")} className={authButton}>
+          Go to dashboard
+        </button>
+        <button type="button" onClick={() => navigate(-1)} className={`text-sm ${authLink}`}>
+          ← Go back
+        </button>
 
         {/* Dev stack trace */}
         {showStack && stack && (
-          <details className="mt-8 text-left">
-            <summary className="text-xs text-slate-500 cursor-pointer hover:text-slate-400 mb-2">
+          <details className="text-left">
+            <summary className="mb-2 cursor-pointer text-xs text-slate-600 hover:text-slate-900">
               Stack trace (dev only)
             </summary>
-            <pre className="bg-black/40 border border-white/10 rounded-lg p-4 text-xs text-red-300 overflow-x-auto whitespace-pre-wrap">
+            <pre className="overflow-x-auto rounded-lg border border-[#d4cec8] bg-white/70 p-4 text-xs whitespace-pre-wrap text-red-700">
               {stack}
             </pre>
           </details>
         )}
       </div>
-    </main>
+    </AuthShell>
   );
 }

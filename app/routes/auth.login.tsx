@@ -14,8 +14,19 @@ import {
 import { rateLimitResponse, recordFailure } from "../utils/rate-limit.server";
 import { safeRedirect } from "../utils/safe-redirect";
 
-import { Eye, EyeOff, CheckCircle2, Mail, Lock, ArrowLeft, LogOut, Clock, MonitorSmartphone } from "lucide-react";
+import { Eye, EyeOff, CheckCircle2, Mail, Lock, LogOut, Clock } from "lucide-react";
 import { useState } from "react";
+import {
+  AuthBackdrop,
+  AuthFooter,
+  AuthSwash,
+  DeviceLimitNotice,
+  CARD_BG,
+  FIELD_BORDER,
+  GOLD,
+  NAVY,
+  PAGE_BG,
+} from "../components/AuthShell";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
@@ -106,18 +117,6 @@ export async function action({ request }: ActionFunctionArgs) {
   }
 }
 
-// ── Design tokens lifted from the approved login mockup ──────────────────────
-const PAGE_BG = "#f6e9dc";
-const CARD_BG = "#faf5ee";
-const FIELD_BORDER = "#d4cec8";
-const NAVY = "#0e2341";
-const GOLD = "#d49f4d";
-
-// Top edge of the navy footer band. Traced from the mockup, normalised to a
-// 1526×165 box so it stretches with the viewport (preserveAspectRatio="none").
-const CURVE =
-  "M0,129 C70,150 130,165 191,165 C330,165 420,155 609,152 C800,150 950,151 1150,149 C1260,146 1330,112 1420,76 C1470,55 1500,25 1526,0";
-
 const FEATURES = [
   { icon: "/login/icon-pace.png", lines: ["Learn at", "your own pace"] },
   { icon: "/login/icon-skills.png", lines: ["Build real", "money skills"] },
@@ -148,20 +147,7 @@ export default function Login() {
       className="relative flex min-h-screen flex-col overflow-hidden"
       style={{ backgroundColor: PAGE_BG }}
     >
-      {/* ── Doodle background ─────────────────────────────────────────── */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 bg-cover bg-center bg-no-repeat lg:bg-[length:100%_100%]"
-        style={{ backgroundImage: "url('/login/bg.png')" }}
-      />
-
-      {/* ── Sage brush accent, top right ──────────────────────────────── */}
-      <img
-        src="/login/brush.png"
-        alt=""
-        aria-hidden
-        className="pointer-events-none absolute top-0 right-0 w-[46%] max-w-[520px] select-none"
-      />
+      <AuthBackdrop />
 
       {/* ── Main column ───────────────────────────────────────────────── */}
       <main className="relative z-20 flex flex-1 flex-col items-center px-4 pt-8 pb-10 sm:pt-10 lg:pt-[58px] lg:pb-8">
@@ -182,20 +168,7 @@ export default function Login() {
           Ready to make some money make sense?
         </p>
 
-        {/* hand-drawn underline swash */}
-        <svg
-          aria-hidden
-          viewBox="0 0 86 9"
-          className="mt-2.5 h-[9px] w-[70px] lg:w-[86px]"
-          fill="none"
-        >
-          <path
-            d="M1.5 6.2c14-3.6 30-5 43-4.4 13 .6 26 2.4 40 5"
-            stroke={GOLD}
-            strokeWidth="3.4"
-            strokeLinecap="round"
-          />
-        </svg>
+        <AuthSwash />
 
         {/* ── Card ────────────────────────────────────────────────────── */}
         <div className="mt-6 w-full max-w-[580px] lg:mt-7 lg:translate-x-[52px]">
@@ -203,33 +176,9 @@ export default function Login() {
             className="rounded-[26px] px-6 py-8 shadow-[0_18px_50px_-12px_rgba(29,55,95,0.18)] sm:px-[45px] sm:pt-[39px] sm:pb-[35px]"
             style={{ backgroundColor: CARD_BG }}
           >
-            {/* Device limit reached: say so plainly, list the devices, and
-                offer the emailed release link (a form of its own). */}
             {deviceLimit && (
-              <div role="alert" className="mb-6 rounded-xl border border-amber-600/30 bg-amber-50 px-4 py-4 text-sm text-amber-900">
-                <p className="flex items-center gap-2 font-bold">
-                  <MonitorSmartphone size={17} className="shrink-0" /> Device limit reached
-                </p>
-                <p className="mt-2">{actionData?.error}</p>
-                {deviceLimit.devices.length > 0 && (
-                  <ul className="mt-2 list-disc pl-5 text-amber-900/90">
-                    {deviceLimit.devices.map((d, i) => (
-                      <li key={i}>
-                        {d.label} <span className="text-amber-800/70">(last active {new Date(d.lastActiveAt).toLocaleString()})</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <Form method="post" action="/auth/release-devices" reloadDocument className="mt-3">
-                  <input type="hidden" name="intent" value="request" />
-                  <input type="hidden" name="email" value={deviceLimit.email} />
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800"
-                  >
-                    Email me a link to sign out my other devices
-                  </button>
-                </Form>
+              <div className="mb-6">
+                <DeviceLimitNotice message={actionData?.error} email={deviceLimit.email} devices={deviceLimit.devices} />
               </div>
             )}
             <Form
@@ -374,51 +323,25 @@ export default function Login() {
         className="pointer-events-none absolute right-[11.5%] bottom-[183px] z-10 hidden w-[14.75%] max-w-[226px] select-none lg:block"
       />
 
-      {/* ── Navy footer ───────────────────────────────────────────────── */}
-      <footer className="relative z-20 mt-auto">
-        <svg
-          aria-hidden
-          viewBox="0 0 1526 165"
-          preserveAspectRatio="none"
-          // Decorative wave that rises above the footer over the bottom of the
-          // card: it must not swallow clicks on "Create an account".
-          className="pointer-events-none absolute bottom-full left-0 h-[62px] w-full sm:h-[110px] lg:h-[165px]"
-        >
-          <path d={`${CURVE} L1526,165 L0,165 Z`} fill={NAVY} />
-          <path d={CURVE} fill="none" stroke={GOLD} strokeWidth="4" />
-        </svg>
-
-        <div style={{ backgroundColor: NAVY }} className="px-4 pt-4 pb-6 lg:pt-6 lg:pb-7">
-          <ul className="mx-auto flex w-full max-w-[900px] flex-wrap items-center justify-center gap-x-0 gap-y-6">
-            {FEATURES.map((f, i) => (
-              <li
-                key={f.lines.join(" ")}
-                className={`flex w-1/2 items-center justify-center gap-3 sm:w-1/4 ${
-                  i > 0 ? "sm:border-l sm:border-white/15" : ""
-                }`}
-              >
-                <img src={f.icon} alt="" aria-hidden className="h-[38px] w-auto lg:h-[46px]" />
-                <span className="text-[14px] leading-[1.25] text-white lg:text-[17px]">
-                  {f.lines[0]}
-                  <br />
-                  {f.lines[1]}
-                </span>
-              </li>
-            ))}
-          </ul>
-
-          <div className="mt-5 text-center lg:mt-4">
-            <a
-              href="https://www.teachmelikeatot.org"
-              className="inline-flex items-center gap-2.5 text-[15px] transition-opacity hover:opacity-75 lg:text-[18px]"
-              style={{ color: GOLD }}
+      <AuthFooter>
+        <ul className="mx-auto flex w-full max-w-[900px] flex-wrap items-center justify-center gap-x-0 gap-y-6">
+          {FEATURES.map((f, i) => (
+            <li
+              key={f.lines.join(" ")}
+              className={`flex w-1/2 items-center justify-center gap-3 sm:w-1/4 ${
+                i > 0 ? "sm:border-l sm:border-white/15" : ""
+              }`}
             >
-              <ArrowLeft size={20} strokeWidth={2.2} />
-              Back to Teach Me Like a Tot
-            </a>
-          </div>
-        </div>
-      </footer>
+              <img src={f.icon} alt="" aria-hidden className="h-[38px] w-auto lg:h-[46px]" />
+              <span className="text-[14px] leading-[1.25] text-white lg:text-[17px]">
+                {f.lines[0]}
+                <br />
+                {f.lines[1]}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </AuthFooter>
     </div>
   );
 }

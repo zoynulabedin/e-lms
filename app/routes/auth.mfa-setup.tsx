@@ -1,6 +1,6 @@
 import { data, redirect, Form, Link, useActionData, useLoaderData, useNavigation } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
-import { ShieldCheck, KeyRound } from "lucide-react";
+import { KeyRound } from "lucide-react";
 import { prisma } from "../utils/db.server";
 import { getSessionUser, createSession, createSessionCookie, DeviceLimitError } from "../utils/auth.server";
 import {
@@ -18,6 +18,7 @@ import {
 } from "../utils/mfa.server";
 import { rateLimitResponse, recordFailure } from "../utils/rate-limit.server";
 import { landingFor } from "../utils/sign-in.server";
+import { AuthShell, authButton, authCodeInput, authError, authWarning } from "../components/AuthShell";
 
 /**
  * Authenticator set-up. Reached
@@ -131,69 +132,63 @@ export default function MfaSetup() {
   const busy = nav.state !== "idle";
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-brand-navy-dark via-brand-green-dark to-brand-navy-dark flex items-center justify-center p-4">
-      <div className="w-full max-w-lg">
-        <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center w-14 h-14 bg-brand-navy rounded-2xl mb-4 shadow-lg shadow-brand-navy-dark/50">
-            <ShieldCheck className="text-white w-7 h-7" />
-          </div>
-          <h1 className="text-2xl font-bold text-white">Set up two-step verification</h1>
-          <p className="text-slate-300 mt-2 text-sm">
-            {isAdmin
-              ? "Administrator accounts must use an authenticator app in addition to the password."
-              : "Protect your account with an authenticator app."}{" "}
-            <span className="text-slate-400">({email})</span>
-          </p>
-        </div>
-
-        <div className="bg-white/5 backdrop-blur-md border border-white/10 rounded-2xl p-8 shadow-2xl space-y-5 text-slate-200">
-          {result?.codes ? (
-            <>
-              <p className="flex items-center gap-2 font-semibold text-white"><KeyRound size={17} /> Save your recovery codes</p>
-              <p className="text-sm text-slate-300">
-                If you lose your phone, each of these codes lets you sign in once. Store them somewhere safe - they are shown only now.
-              </p>
-              <ul className="grid grid-cols-2 gap-2 font-mono text-sm bg-black/30 rounded-lg p-4">
-                {result.codes.map((c) => <li key={c}>{c}</li>)}
-              </ul>
-              {result.warning && <p className="text-sm text-amber-300">{result.warning}</p>}
-              <Link to={result.next ?? "/"} className="block w-full text-center bg-brand-mustard hover:bg-brand-mustard/90 text-brand-navy-deeper font-semibold py-2.5 rounded-lg">
-                I've saved them - continue
-              </Link>
-            </>
-          ) : (
-            <>
-              <ol className="text-sm space-y-1 list-decimal pl-5 text-slate-300">
-                <li>Install Google Authenticator on your phone (or another authenticator app, such as Microsoft Authenticator or 1Password).</li>
-                <li>In the app, tap + and scan this QR code, or type the key below.</li>
-                <li>Enter the 6-digit Google Authenticator code the app shows for Teach Me Like a Tot.</li>
-              </ol>
-              <div className="flex flex-col items-center gap-3">
-                <div className="bg-white p-2 rounded-lg w-[200px] h-[200px]" aria-label="QR code for your authenticator app" dangerouslySetInnerHTML={{ __html: qr }} />
-                <p className="text-xs text-slate-400">Key: <span data-testid="mfa-key" className="font-mono text-slate-200 select-all">{manualKey}</span></p>
-              </div>
-              {result?.error && (
-                <div role="alert" className="bg-red-500/10 border border-red-500/20 text-red-300 rounded-lg px-4 py-3 text-sm">{result.error}</div>
-              )}
-              <Form method="post" className="space-y-3">
-                <input
-                  name="code"
-                  required
-                  autoComplete="one-time-code"
-                  inputMode="numeric"
-                  maxLength={6}
-                  placeholder="123456"
-                  aria-label="6-digit Google Authenticator code"
-                  className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-3 text-white text-center text-xl tracking-[0.4em] placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-brand-mustard"
-                />
-                <button type="submit" disabled={busy} className="w-full bg-brand-mustard hover:bg-brand-mustard/90 text-brand-navy-deeper font-semibold py-2.5 rounded-lg disabled:opacity-60">
-                  {busy ? "Checking…" : "Turn on two-step verification"}
-                </button>
-              </Form>
-            </>
-          )}
-        </div>
+    <AuthShell
+      wide
+      title="Set up two-step verification"
+      subtitle={
+        <>
+          {isAdmin
+            ? "Administrator accounts must use an authenticator app in addition to the password."
+            : "Protect your account with an authenticator app."}{" "}
+          <span className="text-slate-600">({email})</span>
+        </>
+      }
+    >
+      <div className="space-y-5">
+        {result?.codes ? (
+          <>
+            <p className="flex items-center gap-2 font-bold text-[#0e2341]"><KeyRound size={17} /> Save your recovery codes</p>
+            <p className="text-sm">
+              If you lose your phone, each of these codes lets you sign in once. Store them somewhere safe - they are shown only now.
+            </p>
+            <ul className="grid grid-cols-2 gap-2 rounded-lg border border-[#d4cec8] bg-white/70 p-4 font-mono text-sm text-slate-800">
+              {result.codes.map((c) => <li key={c}>{c}</li>)}
+            </ul>
+            {result.warning && <p role="alert" className={authWarning}>{result.warning}</p>}
+            <Link to={result.next ?? "/"} className={authButton}>
+              I've saved them - continue
+            </Link>
+          </>
+        ) : (
+          <>
+            <ol className="list-decimal space-y-1 pl-5 text-sm">
+              <li>Install Google Authenticator on your phone (or another authenticator app, such as Microsoft Authenticator or 1Password).</li>
+              <li>In the app, tap + and scan this QR code, or type the key below.</li>
+              <li>Enter the 6-digit Google Authenticator code the app shows for Teach Me Like a Tot.</li>
+            </ol>
+            <div className="flex flex-col items-center gap-3">
+              <div className="h-[200px] w-[200px] rounded-lg bg-white p-2" aria-label="QR code for your authenticator app" dangerouslySetInnerHTML={{ __html: qr }} />
+              <p className="text-center text-xs text-slate-600">Key: <span data-testid="mfa-key" className="font-mono text-slate-800 select-all">{manualKey}</span></p>
+            </div>
+            {result?.error && <div role="alert" className={authError}>{result.error}</div>}
+            <Form method="post" className="space-y-3">
+              <input
+                name="code"
+                required
+                autoComplete="one-time-code"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="123456"
+                aria-label="6-digit Google Authenticator code"
+                className={authCodeInput}
+              />
+              <button type="submit" disabled={busy} className={authButton}>
+                {busy ? "Checking…" : "Turn on two-step verification"}
+              </button>
+            </Form>
+          </>
+        )}
       </div>
-    </div>
+    </AuthShell>
   );
 }
