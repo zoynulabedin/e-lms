@@ -13,6 +13,8 @@ import {
   verifyPassword,
   createSession,
   createSessionCookie,
+  clearSessionCookie,
+  invalidateSession,
 } from "../utils/auth.server";
 import { trustThisDevice } from "../utils/mfa.server";
 import {
@@ -37,6 +39,7 @@ import {
   authButton,
   authButtonPlain,
   authError,
+  authHint,
   authInput,
   authLabel,
   authLink,
@@ -61,6 +64,10 @@ type RedeemPage = {
   /** Pre-fills the account form; "" unless the key is unused and names its buyer. */
   prefillEmail: string;
   user: { email: string; role: string } | null;
+  /** The key is an organization invitation: the account form is locked to its address. */
+  invited: boolean;
+  /** Masked invited address, set when someone else is signed in here. */
+  invitedOther: string | null;
   error?: string;
 };
 
@@ -81,6 +88,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     courseTitle: null,
     prefillEmail: "",
     user: null,
+    invited: false,
+    invitedOther: null,
   };
   if (!input) return page;
 
@@ -113,6 +122,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
   }
 
   const sessionUser = await getSessionUser(request);
+  // Often opened where someone else is signed in, e.g. the manager who sent the
+  // invitation: say so up front instead of offering that account.
+  const invitedTo = license.status === "PENDING" ? (license.assignedEmail?.toLowerCase() ?? null) : null;
+  const invitedOther =
+    invitedTo && sessionUser && sessionUser.email.toLowerCase() !== invitedTo ? maskEmail(invitedTo) : null;
   const found: RedeemPage = {
     key: license.key,
     status: license.status,
@@ -120,7 +134,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     // An organization invitation names its learner; a bulk key's email is
     // whoever ordered the batch, not the person redeeming.
     prefillEmail:
-      license.status !== "PENDING"
+      license.status !== "PENDING" || invitedOther
         ? ""
         : license.assignedEmail
           ? license.assignedEmail
@@ -128,6 +142,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
             ? license.customerEmail
             : "",
     user: sessionUser ? { email: sessionUser.email, role: sessionUser.role } : null,
+    invited: !!invitedTo,
+    invitedOther,
   };
   return found;
 }
@@ -143,6 +159,14 @@ export async function action({ request }: ActionFunctionArgs) {
   const intent = String(formData.get("intent") || "");
 
   if (!input) return data({ error: "License key is required." }, { status: 400 });
+
+  // "Sign out and continue": end this browser's session, then show the same
+  // invitation again with the form for the invited person.
+  if (intent === "switch_account") {
+    await invalidateSession(request);
+    return redirect(`/redeem?key=${encodeURIComponent(input)}`, { headers: { "Set-Cookie": clearSessionCookie() } });
+  }
+
   const limited = rateLimitResponse("redeem", request, input);
   if (limited) return limited;
 
@@ -362,7 +386,7 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function Redeem() {
-  const { key, status, courseTitle, prefillEmail, user, error: loaderError } =
+  const { key, status, courseTitle, prefillEmail, user, invited, invitedOther, error: loaderError } =
     useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -468,7 +492,7 @@ export default function Redeem() {
             <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-brand-green" />
             <div>
               <p className="text-sm font-bold text-green-900">
-                Valid license key!
+                {invited ? "Your invitation is ready!" : "Valid license key!"}
               </p>
               <p className="mt-0.5 flex items-center gap-1 text-sm text-green-900">
                 <BookOpen size={12} /> {courseTitle}
@@ -479,7 +503,27 @@ export default function Redeem() {
             </div>
           </div>
 
-          {user ? (
+          {user && invitedOther ? (
+            // Signed in as somebody else: the seat only works for the invited address.
+            <Form method="post" reloadDocument onSubmit={() => setIsSubmitting(true)} className="space-y-4">
+              <input type="hidden" name="key" value={key} />
+              <input type="hidden" name="intent" value="switch_account" />
+              <div className={`flex items-start gap-3 ${authWarning}`}>
+                <Info size={16} className="mt-0.5 shrink-0" />
+                <p className="min-w-0">
+                  This invitation was sent to <strong className="break-words">{invitedOther}</strong>, but you're signed
+                  in here as <strong className="break-words">{user.email}</strong>. Sign out to accept it with the
+                  invited email address.
+                </p>
+              </div>
+              <button type="submit" disabled={isSubmitting} className={authButtonPlain}>
+                {isSubmitting ? "Signing out…" : "Sign out and continue"}
+              </button>
+              <p className="text-center text-xs text-slate-600">
+                Not your address? Ask your organization to invite the email you use.
+              </p>
+            </Form>
+          ) : user ? (
             // Already logged in → just redeem
             <Form method="post" reloadDocument onSubmit={() => setIsSubmitting(true)} className="space-y-4">
               <input type="hidden" name="key" value={key} />
@@ -544,9 +588,13 @@ export default function Redeem() {
                   type="email"
                   defaultValue={prefillEmail}
                   required
-                  className={authInput}
+                  readOnly={invited}
+                  className={`${authInput} ${invited ? "opacity-75" : ""}`}
                   placeholder="you@example.com"
                 />
+                {invited && (
+                  <p className={`mt-1.5 ${authHint}`}>Your invitation only works with this email address.</p>
+                )}
               </div>
               <div>
                 <label className={`${authLabel} mb-2`}>
