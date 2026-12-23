@@ -6,6 +6,7 @@ import { recomputeCourseProgress } from "../utils/progress.server";
 import { requireAdmin } from "../utils/auth.server";
 import { CheckCircle2, ChevronDown, ChevronUp, AlertCircle, BookOpen, User } from "lucide-react";
 import { useState } from "react";
+import { Notice } from "../components/Notice";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireAdmin(request);
@@ -88,8 +89,8 @@ export async function action({ request }: ActionFunctionArgs) {
     if (!Number.isInteger(parsed) || parsed < 0)
       return data({ error: "Score must be a whole number of 0 or more." }, { status: 400 });
     // Never trust a client-supplied maximum: read the question's points.
-    const rows = await prisma.$queryRaw<Array<{ points: number }>>`
-      SELECT q.points FROM "QuizAttemptAnswer" qaa
+    const rows = await prisma.$queryRaw<Array<{ points: number; title: string }>>`
+      SELECT q.points, q.title FROM "QuizAttemptAnswer" qaa
       JOIN "Question" q ON q.id = qaa."questionId"
       WHERE qaa.id = ${attemptAnswerId}
     `;
@@ -135,39 +136,40 @@ export async function action({ request }: ActionFunctionArgs) {
       }
     }
 
-    return data({ success: true });
+    // The graded answer leaves the list, so the message names it.
+    return data({ success: true, message: `Saved ${clampedScore} of ${maxPoints} points for "${rows[0].title}".` });
   }
 
-  return data({ ok: true });
+  return data({ error: "Unknown action." }, { status: 400 });
 }
 
-function AttemptCard({ attempt }: { attempt: any }) {
+function AttemptCard({ attempt, fetcher }: { attempt: any; fetcher: ReturnType<typeof useFetcher<any>> }) {
   const [open, setOpen] = useState(true);
-  const fetcher = useFetcher<{ success?: boolean }>();
 
   return (
     <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-sm">
       {/* Header */}
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen(v => !v)}
-        className="w-full flex items-center gap-4 px-5 py-4 hover:bg-gray-50 transition-colors text-left"
+        className="w-full flex flex-wrap sm:flex-nowrap items-center gap-x-4 gap-y-2 px-5 py-4 hover:bg-gray-50 transition-colors text-left"
       >
-        <div className="flex-1 min-w-0">
+        <div className="basis-full sm:basis-0 grow min-w-0">
           <p className="font-semibold text-gray-900 text-sm truncate">{attempt.quizTitle}</p>
           <p className="text-xs text-gray-500 mt-0.5 truncate">{attempt.courseTitle}</p>
         </div>
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="text-right">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-2 sm:shrink-0">
+          <div className="sm:text-right">
             <div className="flex items-center gap-1 text-xs text-gray-500">
               <User size={11} /> {attempt.userName}
             </div>
-            <p className="text-[11px] text-gray-400">{attempt.userEmail}</p>
+            <p className="text-[11px] text-gray-500">{attempt.userEmail}</p>
           </div>
-          <div className={`px-2.5 py-1 rounded-full text-xs font-semibold ${attempt.isPassed ? "bg-green-100 text-green-700" : "bg-red-100 text-red-600"}`}>
+          <div className={`px-2.5 py-1 rounded-full text-xs font-semibold ${attempt.isPassed ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
             {attempt.score}/{attempt.maxScore}
           </div>
-          <span className="text-xs bg-amber-100 text-amber-700 rounded-full px-2 py-0.5 font-medium">
+          <span className="whitespace-nowrap text-xs bg-amber-100 text-amber-700 rounded-full px-2 py-0.5 font-medium">
             {attempt.questions.length} pending
           </span>
           {open ? <ChevronUp size={15} className="text-gray-400" /> : <ChevronDown size={15} className="text-gray-400" />}
@@ -184,7 +186,7 @@ function AttemptCard({ attempt }: { attempt: any }) {
                 </div>
                 <div className="flex-1">
                   <p className="text-sm font-medium text-gray-800">{q.questionTitle}</p>
-                  <p className="text-[11px] text-gray-400 mt-0.5">{q.questionType.replace("_", " ")} · max {q.questionPoints} pts</p>
+                  <p className="text-[11px] text-gray-500 mt-0.5">{q.questionType.replace("_", " ")} · max {q.questionPoints} pts</p>
                 </div>
               </div>
 
@@ -193,16 +195,17 @@ function AttemptCard({ attempt }: { attempt: any }) {
                   {q.answerText}
                 </div>
               ) : (
-                <p className="ml-9 text-xs text-gray-400 italic mb-3">No answer provided</p>
+                <p className="ml-9 text-xs text-gray-500 italic mb-3">No answer provided</p>
               )}
 
-              <fetcher.Form method="post" className="ml-9 flex items-center gap-3">
+              <fetcher.Form method="post" className="ml-9 flex flex-wrap items-center gap-3">
                 <input type="hidden" name="intent" value="grade_answer" />
                 <input type="hidden" name="attemptAnswerId" value={q.attemptAnswerId} />
                 <input type="hidden" name="maxPoints" value={q.questionPoints} />
                 <div className="flex items-center gap-2">
-                  <label className="text-xs text-gray-600 font-medium">Score:</label>
+                  <label htmlFor={`score-${q.attemptAnswerId}`} className="text-xs text-gray-600 font-medium">Score:</label>
                   <input
+                    id={`score-${q.attemptAnswerId}`}
                     type="number"
                     name="manualScore"
                     min={0}
@@ -210,19 +213,16 @@ function AttemptCard({ attempt }: { attempt: any }) {
                     defaultValue={q.manualScore ?? 0}
                     className="w-16 border border-gray-300 rounded-lg px-2 py-1.5 text-sm text-center focus:outline-none focus:border-blue-500"
                   />
-                  <span className="text-xs text-gray-400">/ {q.questionPoints}</span>
+                  <span className="whitespace-nowrap text-xs text-gray-500">/ {q.questionPoints}</span>
                 </div>
                 <button
                   type="submit"
                   disabled={fetcher.state !== "idle"}
-                  className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold px-4 py-1.5 rounded-lg transition-colors"
+                  className="flex items-center gap-1.5 bg-brand-navy hover:bg-brand-navy-dark disabled:opacity-60 text-white text-xs font-semibold px-4 py-1.5 rounded-lg transition-colors"
                 >
                   <CheckCircle2 size={12} />
-                  {fetcher.state !== "idle" ? "Saving…" : "Save Grade"}
+                  {fetcher.formData?.get("attemptAnswerId") === q.attemptAnswerId ? "Saving…" : "Save Grade"}
                 </button>
-                {fetcher.data?.success && (
-                  <span className="text-xs text-green-600 font-medium">✓ Saved</span>
-                )}
               </fetcher.Form>
             </div>
           ))}
@@ -234,31 +234,34 @@ function AttemptCard({ attempt }: { attempt: any }) {
 
 export default function QuizReview() {
   const { pendingAttempts } = useLoaderData<typeof loader>();
+  const fetcher = useFetcher<any>();
 
   return (
-    <div className="p-6 max-w-4xl mx-auto">
-      <div className="mb-6 flex items-center justify-between">
+    <div className="max-w-4xl space-y-4">
+      <div className="flex items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Quiz Review</h1>
-          <p className="text-gray-500 text-sm mt-1">Grade open-ended and short-answer responses</p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-brand-navy">Quiz Review</h1>
+          <p className="text-gray-600 text-sm mt-1">Grade open-ended and short-answer responses</p>
         </div>
         {pendingAttempts.length > 0 && (
-          <span className="bg-amber-100 text-amber-700 text-sm font-semibold px-3 py-1 rounded-full">
+          <span className="shrink-0 bg-amber-100 text-amber-700 text-sm font-semibold px-3 py-1 rounded-full">
             {pendingAttempts.reduce((s: number, a: any) => s + a.questions.length, 0)} pending
           </span>
         )}
       </div>
 
+      <Notice results={[fetcher.data]} />
+
       {pendingAttempts.length === 0 ? (
         <div className="bg-white rounded-2xl border border-gray-200 py-20 flex flex-col items-center text-center">
           <CheckCircle2 size={40} className="text-green-400 mb-4" />
           <p className="text-gray-700 font-semibold">All caught up!</p>
-          <p className="text-gray-400 text-sm mt-1">No open-ended answers pending review.</p>
+          <p className="text-gray-500 text-sm mt-1">No open-ended answers pending review.</p>
         </div>
       ) : (
         <div className="space-y-4">
           {pendingAttempts.map((attempt: any) => (
-            <AttemptCard key={attempt.attemptId} attempt={attempt} />
+            <AttemptCard key={attempt.attemptId} attempt={attempt} fetcher={fetcher} />
           ))}
         </div>
       )}

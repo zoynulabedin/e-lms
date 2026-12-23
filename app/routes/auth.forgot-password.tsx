@@ -1,6 +1,6 @@
 import { data } from "react-router";
 import { Form, Link, useActionData, useNavigation } from "react-router";
-import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
+import type { LoaderFunctionArgs, ActionFunctionArgs, MetaFunction } from "react-router";
 import { prisma } from "../utils/db.server";
 import { sendPasswordResetEmail } from "../utils/email.server";
 import { hashToken } from "../utils/auth.server";
@@ -31,6 +31,8 @@ async function issuePasswordReset(userId: string, email: string) {
     console.error(`[forgot-password] could not issue a reset for user ${userId}:`, err);
   }
 }
+
+export const meta: MetaFunction = () => [{ title: "Reset your password" }];
 
 export async function action({ request }: ActionFunctionArgs) {
   const formData = await request.formData();

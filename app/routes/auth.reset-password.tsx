@@ -6,13 +6,15 @@ import {
   useLoaderData,
   useNavigation,
 } from "react-router";
-import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
+import type { LoaderFunctionArgs, ActionFunctionArgs, MetaFunction } from "react-router";
 import { prisma } from "../utils/db.server";
 import { clearSessionCookie, getSessionUser, hashPassword, hashToken, invalidateSession } from "../utils/auth.server";
 import { rateLimitResponse, recordFailure } from "../utils/rate-limit.server";
 import { Eye, EyeOff } from "lucide-react";
 import { AuthShell, authButton, authError, authInfo, authInput, authLabel, authLink } from "../components/AuthShell";
 import { useState } from "react";
+
+export const meta: MetaFunction = () => [{ title: "Choose a new password" }];
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);

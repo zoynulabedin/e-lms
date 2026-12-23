@@ -3,6 +3,8 @@ import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import { data } from "react-router";
 import { prisma } from "../utils/db.server";
 import { requireAdmin } from "../utils/auth.server";
+import { Modal } from "../components/Modal";
+import { Notice } from "../components/Notice";
 import {
   Monitor,
   Globe,
@@ -221,28 +223,24 @@ export default function SessionsManagement() {
   } | null>(null);
   const [banReason, setBanReason] = useState("");
 
-  const rowError =
-    fetcher.state === "idle" && fetcher.data && "error" in fetcher.data ? fetcher.data.error : null;
 
   return (
     <div className="space-y-7">
-      {rowError && (
-        <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg px-4 py-3 text-sm">
-          {rowError}
-        </div>
-      )}
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-900 flex items-center gap-2">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-brand-navy flex items-center gap-2">
             <Shield size={22} className="text-brand-navy" />
             Login Sessions
           </h1>
-          <p className="text-sm text-gray-500 mt-0.5">
+          <p className="text-sm text-gray-600 mt-0.5">
             Monitor active sessions and control device access
           </p>
         </div>
       </div>
+
+      <Notice results={[fetcher.data as { error?: string } | undefined]} />
 
       {/* Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -315,10 +313,10 @@ export default function SessionsManagement() {
 
       {/* Sessions table */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
-        <div className="px-5 py-4 border-b border-gray-100 flex items-center gap-3">
-          <h2 className="text-base font-semibold text-gray-900 flex-1">
+        <div className="px-5 py-4 border-b border-gray-100 flex flex-wrap items-center gap-3">
+          <h2 className="text-base font-semibold text-gray-900 flex-1 whitespace-nowrap">
             Active Sessions
-            <span className="ml-2 text-xs font-normal text-gray-400">
+            <span className="ml-2 text-xs font-normal text-gray-500">
               {totalCount} total
             </span>
           </h2>
@@ -333,8 +331,9 @@ export default function SessionsManagement() {
                 value={searchVal}
                 onChange={(e) => setSearchVal(e.target.value)}
                 type="text"
+                aria-label="Search sessions by user"
                 placeholder="Search user…"
-                className="pl-8 pr-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:border-brand-navy w-48"
+                className="pl-8 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-brand-navy w-48"
               />
             </div>
           </form>
@@ -369,7 +368,7 @@ export default function SessionsManagement() {
                       <p className="font-medium text-gray-900">
                         {session.user.name}
                       </p>
-                      <p className="text-xs text-gray-400">
+                      <p className="text-xs text-gray-500">
                         {session.user.email}
                       </p>
                       {session.user.isBanned && (
@@ -387,7 +386,7 @@ export default function SessionsManagement() {
                       </span>
                     </div>
                     {session.deviceId && (
-                      <p className="text-[10px] text-gray-400 mt-0.5 font-mono">
+                      <p className="text-[10px] text-gray-500 mt-0.5 font-mono">
                         ID: {session.deviceId}
                       </p>
                     )}
@@ -406,7 +405,7 @@ export default function SessionsManagement() {
                       {timeAgo(session.lastActiveAt)}
                     </div>
                   </td>
-                  <td className="px-5 py-3 text-xs text-gray-400 whitespace-nowrap">
+                  <td className="px-5 py-3 text-xs text-gray-500 whitespace-nowrap">
                     {new Date(session.createdAt).toLocaleDateString("en-US", {
                       month: "short",
                       day: "numeric",
@@ -430,7 +429,7 @@ export default function SessionsManagement() {
                         />
                         <button
                           type="submit"
-                          className="flex items-center gap-1 text-xs text-amber-600 hover:text-amber-700 hover:bg-amber-50 px-2 py-1 rounded-lg border border-transparent hover:border-amber-200 transition-colors"
+                          className="flex items-center gap-1 text-xs text-amber-700 hover:text-amber-800 hover:bg-amber-50 px-2 py-1 rounded-lg border border-transparent hover:border-amber-200 transition-colors"
                         >
                           <LogOut size={12} /> Force Logout
                         </button>
@@ -450,7 +449,7 @@ export default function SessionsManagement() {
                         />
                         <button
                           type="submit"
-                          className="flex items-center gap-1 text-xs text-red-500 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded-lg border border-transparent hover:border-red-200 transition-colors"
+                          className="flex items-center gap-1 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded-lg border border-transparent hover:border-red-200 transition-colors"
                           title="Logout all devices for this user"
                         >
                           <LogOut size={12} /> All Devices
@@ -472,7 +471,7 @@ export default function SessionsManagement() {
                           />
                           <button
                             type="submit"
-                            className="flex items-center gap-1 text-xs text-green-600 hover:text-green-700 hover:bg-green-50 px-2 py-1 rounded-lg border border-transparent hover:border-green-200 transition-colors"
+                            className="flex items-center gap-1 text-xs text-green-700 hover:text-green-800 hover:bg-green-50 px-2 py-1 rounded-lg border border-transparent hover:border-green-200 transition-colors"
                           >
                             <UserCheck size={12} /> Unban
                           </button>
@@ -485,7 +484,7 @@ export default function SessionsManagement() {
                               name: session.user.name,
                             })
                           }
-                          className="flex items-center gap-1 text-xs text-red-500 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded-lg border border-transparent hover:border-red-200 transition-colors"
+                          className="flex items-center gap-1 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded-lg border border-transparent hover:border-red-200 transition-colors"
                         >
                           <Ban size={12} /> Ban
                         </button>
@@ -499,7 +498,7 @@ export default function SessionsManagement() {
                 <tr>
                   <td
                     colSpan={6}
-                    className="px-5 py-12 text-center text-gray-400"
+                    className="px-5 py-12 text-center text-gray-500"
                   >
                     <Monitor className="mx-auto w-10 h-10 mb-2 opacity-30" />
                     <p>No active sessions found.</p>
@@ -556,63 +555,52 @@ export default function SessionsManagement() {
         )}
       </div>
 
-      {/* Ban Modal */}
       {banModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/60 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm border border-gray-100">
-            <div className="px-6 py-4 border-b border-gray-100">
-              <h3 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-                <Ban size={16} className="text-red-500" />
-                Ban User
-              </h3>
+        <Modal onClose={() => setBanModal(null)} title={<><Ban size={16} className="text-red-600" /> Ban User</>}>
+          <fetcher.Form
+            method="post"
+            className="p-6 space-y-4"
+            onSubmit={() => {
+              setTimeout(() => setBanModal(null), 200);
+              setBanReason("");
+            }}
+          >
+            <input type="hidden" name="intent" value="ban_user" />
+            <input type="hidden" name="userId" value={banModal.userId} />
+            <p className="text-sm text-gray-600">
+              You are about to ban{" "}
+              <strong className="text-gray-900">{banModal.name}</strong>. This
+              will immediately invalidate all their sessions.
+            </p>
+            <label className="block text-sm font-medium text-gray-700">
+              Ban Reason{" "}
+              <span className="text-gray-500 font-normal">(optional)</span>
+              <input
+                type="text"
+                name="reason"
+                value={banReason}
+                onChange={(e) => setBanReason(e.target.value)}
+                placeholder="e.g. Sharing account credentials"
+                className="mt-1.5 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-normal focus:outline-none focus:border-red-400"
+              />
+            </label>
+            <div className="flex justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setBanModal(null)}
+                className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700"
+              >
+                Ban Account
+              </button>
             </div>
-            <fetcher.Form
-              method="post"
-              className="p-6 space-y-4"
-              onSubmit={() => {
-                setTimeout(() => setBanModal(null), 200);
-                setBanReason("");
-              }}
-            >
-              <input type="hidden" name="intent" value="ban_user" />
-              <input type="hidden" name="userId" value={banModal.userId} />
-              <p className="text-sm text-gray-600">
-                You are about to ban{" "}
-                <strong className="text-gray-900">{banModal.name}</strong>. This
-                will immediately invalidate all their sessions.
-              </p>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                  Ban Reason{" "}
-                  <span className="text-gray-400 font-normal">(optional)</span>
-                </label>
-                <input
-                  type="text"
-                  name="reason"
-                  value={banReason}
-                  onChange={(e) => setBanReason(e.target.value)}
-                  placeholder="e.g. Sharing account credentials"
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-red-400"
-                />
-              </div>
-              <div className="flex justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setBanModal(null)}
-                  className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700"
-                >
-                  Ban Account
-                </button>
-              </div>
-            </fetcher.Form>
-          </div>
-        </div>
+          </fetcher.Form>
+        </Modal>
       )}
     </div>
   );

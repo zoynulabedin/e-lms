@@ -6,6 +6,8 @@
   --color-brand-navy-deeper: #001a38;
   --color-brand-green: #2c795a;
   --color-brand-green-dark: #225a43;
+  /* The green of the IG logo, for the admin and organization dashboards. */
+  --color-ig-green: #128347;
   --color-brand-mustard: #c69445;
   --color-brand-beige: #f4ede8;
   --color-brand-beige-dark: #d5cfca;
@@ -23,6 +25,37 @@ body {
 
   @media (prefers-color-scheme: dark) {
     color-scheme: dark;
+  }
+}
+
+/* Admin and organization pages: a dialog or the open mobile menu keeps the page
+   behind it still. */
+html:has(#dashboard-menu):has(dialog[open], .fixed.inset-0) {
+  overflow: hidden;
+}
+
+/* A link into the page stops below the bar at the top. */
+html:has(#dashboard-menu) {
+  scroll-padding-top: 4.5rem;
+}
+
+/* The default placeholder color is too pale to read. */
+html:has(#dashboard-menu) ::placeholder {
+  color: var(--color-gray-500);
+}
+
+/* A table wider than its card: a shadow on the side where there is more of it.
+   The white layers move with the table and cover the shadow at its ends. */
+html:has(#dashboard-menu) .overflow-x-auto:has(> table) {
+  background:
+    linear-gradient(to right, white 12px, transparent) 0 0 / 40px 100% local,
+    linear-gradient(to left, white 12px, transparent) 100% 0 / 40px 100% local,
+    linear-gradient(to right, rgb(0 26 56 / 0.2), transparent) 0 0 / 12px 100%,
+    linear-gradient(to left, rgb(0 26 56 / 0.2), transparent) 100% 0 / 12px 100%;
+  background-repeat: no-repeat;
+
+  > table > tbody {
+    background: none;
   }
 }
 

@@ -95,8 +95,8 @@ export default function Reports() {
 
   return (
     <div className="space-y-8">
-      <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-semibold text-gray-900">
+      <div className="flex flex-wrap justify-between items-center gap-3">
+        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-brand-navy">
           Reports & Analytics
         </h1>
         <a
@@ -212,7 +212,7 @@ export default function Reports() {
             {licensesByDay.map((d) => (
               <div
                 key={d.day}
-                className="flex-1 flex flex-col items-center gap-1 group"
+                className="flex-1 min-w-0 flex flex-col items-center gap-1 group"
               >
                 <span className="text-xs text-gray-500 opacity-0 group-hover:opacity-100 transition-opacity">
                   {d.count}
@@ -225,7 +225,7 @@ export default function Reports() {
                     opacity: d.count === 0 ? 0.15 : 1,
                   }}
                 />
-                <span className="text-xs text-gray-400 truncate max-w-full">
+                <span className="text-xs text-center text-gray-500">
                   {d.label}
                 </span>
               </div>
@@ -258,10 +258,10 @@ export default function Reports() {
             <tbody className="bg-white divide-y divide-gray-200">
               {topCourses.map((c: any, i: number) => (
                 <tr key={c.id} className="hover:bg-gray-50">
-                  <td className="px-6 py-3 text-gray-400 font-medium">
+                  <td className="px-6 py-3 text-gray-500 font-medium">
                     {i + 1}
                   </td>
-                  <td className="px-6 py-3 text-gray-900 font-medium">
+                  <td className="min-w-44 px-6 py-3 text-gray-900 font-medium">
                     {c.title}
                   </td>
                   <td className="px-6 py-3 text-gray-700">
@@ -276,7 +276,7 @@ export default function Reports() {
                 <tr>
                   <td
                     colSpan={4}
-                    className="px-6 py-8 text-center text-gray-400"
+                    className="px-6 py-8 text-center text-gray-500"
                   >
                     No courses yet.
                   </td>

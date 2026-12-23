@@ -51,8 +51,9 @@ export const LIMITS = {
   device_email: { ip: 15, subject: 4, windowMs: 60 * 60_000 },
   // Feedback slides submitted in the course player, by user id.
   feedback: { ip: 400, subject: 40, windowMs: 60 * 60_000 },
-  // Seat invitations sent by an organization manager, by manager id.
-  org_invite: { ip: 200, subject: 150, windowMs: 60 * 60_000 },
+  // Seat invitations sent by an organization manager, by manager id: enough
+  // for a whole school year, and each one needs a license anyway.
+  org_invite: { ip: 1000, subject: 500, windowMs: 60 * 60_000 },
 } as const;
 
 export type LimitName = keyof typeof LIMITS;

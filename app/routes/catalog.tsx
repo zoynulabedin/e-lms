@@ -1,6 +1,6 @@
 import { redirect, data } from "react-router";
 import { useLoaderData, useFetcher, Link } from "react-router";
-import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
+import type { LoaderFunctionArgs, ActionFunctionArgs, MetaFunction } from "react-router";
 import { prisma } from "../utils/db.server";
 import { getSessionUser } from "../utils/auth.server";
 import { getAccessibleCourseIds } from "../utils/access.server";
@@ -27,14 +27,13 @@ import { Toast } from "../components/Toast";
 /** Where "Learn More" sends a learner who has not unlocked a course yet. */
 const STORE_URL = "https://instructionalgraphics.org/collections/all-products";
 
+export const meta: MetaFunction = () => [{ title: "Course Catalog · Teach Me Like a Tot" }];
+
 export async function loader({ request }: LoaderFunctionArgs) {
   const user = await getSessionUser(request);
   const url = new URL(request.url);
   const q = url.searchParams.get("q") || "";
   const categoryFilter = url.searchParams.get("category") || "";
-
-  // Redirect admin to admin dashboard
-  if (user?.role === "ADMIN") return redirect("/");
 
   const searchWhere = q
     ? {
@@ -194,6 +193,7 @@ export default function Catalog() {
             value={searchVal}
             onChange={(e) => setSearchVal(e.target.value)}
             type="text"
+            aria-label="Search courses"
             placeholder="Search courses…"
             className="w-full bg-white border border-brand-beige-dark rounded-xl pl-10 pr-3 py-2.5 text-sm text-brand-navy placeholder-brand-navy/40 focus:outline-none focus:border-brand-navy"
           />
@@ -294,8 +294,11 @@ export default function Catalog() {
     </>
   );
 
+  // An admin sees the page as a visitor does, with a way back to the dashboard.
+  const isAdmin = user?.role === "ADMIN";
+
   // ── Logged-in: sidebar layout (matches student dashboard) ──────────────────
-  if (user) {
+  if (user && !isAdmin) {
     return (
       <div className="min-h-screen bg-brand-beige">
         <Toast />
@@ -330,20 +333,26 @@ export default function Catalog() {
               className="h-10 w-auto object-contain"
             />
           </Link>
-          <div className="flex items-center gap-3 shrink-0">
-            <Link
-              to="/auth/login"
-              className="text-white/80 hover:text-white text-sm font-medium transition-colors"
-            >
-              Sign in
+          {isAdmin ? (
+            <Link to="/" className="text-white/80 hover:text-white text-sm font-medium transition-colors">
+              Back to admin dashboard
             </Link>
-            <Link
-              to="/auth/register"
-              className="bg-brand-mustard hover:bg-brand-mustard/90 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
-            >
-              Sign up
-            </Link>
-          </div>
+          ) : (
+            <div className="flex items-center gap-3 shrink-0">
+              <Link
+                to="/auth/login"
+                className="text-white/80 hover:text-white text-sm font-medium transition-colors"
+              >
+                Sign in
+              </Link>
+              <Link
+                to="/auth/register"
+                className="bg-brand-mustard hover:bg-brand-mustard/90 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
+              >
+                Sign up
+              </Link>
+            </div>
+          )}
         </div>
       </header>
 

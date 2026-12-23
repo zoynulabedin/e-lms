@@ -5,29 +5,46 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../utils/db.server";
 import { requireAdmin } from "../utils/auth.server";
 import { generateLicenseKey } from "../utils/auth.server";
-import { sendLicenseEmail } from "../utils/email.server";
+import { sendLicenseEmail, sendSeatInvitationEmail } from "../utils/email.server";
 import {
   PLACEHOLDER_EMAIL,
   isPlaceholderEmail,
   normalizeLicenseKey,
+  OPEN_CHARGEBACK,
   REVOKE_REASON,
+  chargebackLabel,
   revokeReasonLabel,
   isMoneyRevocation,
   isPaymentRevocation,
+  resolveQuestion,
 } from "../utils/license";
 import {
   revokedFields,
+  lockSeat,
   lockUserAndFindActiveLicense,
   ensureEnrollment,
+  deleteEmptyManualOrders,
 } from "../utils/license.server";
-import { useState, useEffect } from "react";
+import { emailFormatError } from "../utils/registration.server";
+import {
+  cleanOrderName,
+  isManualOrderId,
+  manualOrderIdBase,
+  MANUAL_ORDER_STATUS,
+  nextManualOrder,
+  typedOrderNumber,
+} from "../utils/manual-order";
+import { orderTitles, seatOf } from "../utils/org-inventory";
+import { describeRecord } from "../utils/organizations";
+import { useCallback, useState, useEffect, type ChangeEvent, type ReactNode } from "react";
+import { Email } from "../components/Email";
+import { Menu, menuItem } from "../components/Menu";
+import { Modal } from "../components/Modal";
+import { Notice } from "../components/Notice";
+import { useDraft } from "../components/useDraft";
 import {
   Plus,
-  MoreVertical,
   X,
-  Filter,
-  CheckCircle2,
-  Clock,
   Ban,
   Key,
   AlertCircle,
@@ -39,7 +56,6 @@ import {
   Loader2,
   Trash2,
   ShoppingBag,
-  Search,
   AtSign,
   UserPlus,
   UserMinus,
@@ -79,6 +95,10 @@ const NO_BUYER = [
 const NEVER_ISSUED = {
   userId: null,
   redeemedAt: null,
+  // A manual key may have a placeholder buyer but an outstanding invitation,
+  // or belong to an organization whose managers have yet to assign it.
+  assignedEmail: null,
+  organizationId: null,
   status: "PENDING",
   shopifyOrderId: null,
   // The SQL mirror of isPlaceholderEmail() in utils/license.ts.
@@ -92,7 +112,7 @@ const NEVER_ISSUED = {
 const ISSUED_BUT_UNREDEEMED = {
   userId: null,
   status: "PENDING",
-  NOT: { redeemedAt: null, shopifyOrderId: null, OR: NO_BUYER },
+  NOT: NEVER_ISSUED,
 } as const;
 
 export async function loader({ request }: LoaderFunctionArgs) {
@@ -109,19 +129,23 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const requestedPage = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
   // The Users page links here with ?q=<email>.
   const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
+  const organizationId = url.searchParams.get("organizationId")?.trim() || "";
+  const orderId = url.searchParams.get("orderId")?.trim() || "";
+  const courseId = url.searchParams.get("courseId")?.trim() || "";
 
   // A search narrows the status filter, never replaces it. Keys are matched
   // both loosely and in canonical form, so "lic abcd efgh jkmn" finds
-  // LIC-ABCD-EFGH-JKMN. An order is found by the number staff see in Shopify
-  // ("#1001", with or without the "#") or by Shopify's internal order id.
-  const orderQ = q.replace(/^#/, "");
+  // LIC-ABCD-EFGH-JKMN. An order is found by its number ("#1001", with or
+  // without the "#"), a manual one also by its short name ("Demo" lists
+  // Demo-001 and Demo-002), or by Shopify's internal order id.
+  const orderQ = typedOrderNumber(q);
   const search = q
     ? {
         OR: [
           { key: { contains: q, mode: "insensitive" as const } },
           { key: normalizeLicenseKey(q) },
           { shopifyOrderId: orderQ },
-          { shopifyOrderName: { in: [q, orderQ, `#${orderQ}`], mode: "insensitive" as const } },
+          { shopifyOrderName: { contains: orderQ, mode: "insensitive" as const } },
           { customerEmail: { contains: q, mode: "insensitive" as const } },
           { user: { email: { contains: q, mode: "insensitive" as const } } },
           { user: { name: { contains: q, mode: "insensitive" as const } } },
@@ -131,6 +155,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
       }
     : {};
   const where = {
+    ...(organizationId ? { organizationId } : {}),
+    ...(orderId ? { shopifyOrderId: orderId } : {}),
+    ...(courseId ? { courseId } : {}),
     ...(statusFilter !== "ALL" ? { status: statusFilter } : {}),
     ...search,
   };
@@ -141,7 +168,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const totalPages = Math.max(1, Math.ceil(totalCount / PER_PAGE));
   const page = Math.min(requestedPage, totalPages);
 
-  const [licenses, courses, unusedGroups, keptGroups, attentionOrders, organizations] = await Promise.all([
+  const [licenses, courses, unusedGroups, keptGroups, attentionOrders, organizations, orders, orderGroups, orderDetails, dispute] = await Promise.all([
     prisma.license.findMany({
       where,
       include: {
@@ -149,7 +176,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
         user: { select: { id: true, name: true, email: true, role: true } },
         organization: { select: { id: true, name: true } },
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: PER_PAGE,
       skip: (page - 1) * PER_PAGE,
     }),
@@ -177,8 +204,46 @@ export async function loader({ request }: LoaderFunctionArgs) {
       take: 25,
       select: { orderId: true, orderName: true, customerEmail: true, unmappedItems: true, unmappedAt: true },
     }),
-    prisma.organization.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
+    prisma.organization.findMany({
+      orderBy: { name: "asc" },
+      select: { id: true, name: true, contactEmail: true, shopifyCustomerId: true },
+    }),
+    prisma.shopifyOrder.findMany({
+      orderBy: [{ processedAt: "desc" }, { orderId: "desc" }],
+      select: { orderId: true, orderName: true, organizationId: true, processedAt: true, financialStatus: true, cancelledAt: true },
+    }),
+    // The summary covers the whole order, even when the filtered page only
+    // shows some of its courses or pending keys.
+    orderId
+      ? prisma.license.groupBy({
+          by: ["status", "courseId"],
+          where: { shopifyOrderId: orderId },
+          _count: { _all: true },
+        })
+      : [],
+    orderId ? prisma.shopifyOrder.findUnique({ where: { orderId }, select: { lineItems: true } }) : null,
+    orderId ? prisma.shopifyDispute.findFirst({ where: { orderId, ...OPEN_CHARGEBACK }, select: { status: true } }) : null,
   ]);
+
+  const order = orders.find((o) => o.orderId === orderId);
+  const orderCourses = new Set(orderGroups.map((g) => g.courseId));
+  const bought = orderTitles(orderDetails?.lineItems, new Map(courses.map((c) => [c.id, c.title])));
+  const totals = { ACTIVE: 0, PENDING: 0, REVOKED: 0 };
+  for (const g of orderGroups) totals[g.status] += g._count._all;
+  const orderSummary = orderId && (order || orderGroups.length)
+    ? {
+        name: order?.orderName ?? `#${orderId}`,
+        manual: isManualOrderId(orderId),
+        processedAt: order?.processedAt,
+        payment: order?.cancelledAt ? "Cancelled" : order?.financialStatus,
+        dispute: dispute && chargebackLabel(dispute.status),
+        courses: bought.length ? bought : courses.filter((c) => orderCourses.has(c.id)).map((c) => c.title),
+        issued: totals.ACTIVE + totals.PENDING + totals.REVOKED,
+        pending: totals.PENDING,
+        active: totals.ACTIVE,
+        revoked: totals.REVOKED,
+      }
+    : null;
 
   const unusedByCourse: Record<string, number> = {};
   for (const g of unusedGroups) unusedByCourse[g.courseId] = g._count._all;
@@ -187,12 +252,51 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
   return {
     licenses, courses, statusFilter, q, page, totalPages, totalCount,
+    organizationId, orderId, courseId, orderSummary,
+    orders: orders.map(({ orderId, orderName, organizationId }) => ({ orderId, orderName, organizationId })),
     unusedByCourse, keptByCourse, organizations,
     attentionOrders: attentionOrders.map((o) => ({
       ...o,
       unmappedItems: Array.isArray(o.unmappedItems) ? o.unmappedItems.map(String) : [],
     })),
   };
+}
+
+/** Reserved by an organization for a learner who has not accepted yet. */
+const isInvited = (license: { status: string; assignedEmail: string | null }) =>
+  license.status === "PENDING" && !!license.assignedEmail;
+
+/** Emails a key: to the learner an organization gives it to, or to the person who bought it. */
+function sendKey(
+  to: string,
+  licenseKey: string,
+  license: { course: { title: string } | null; organization: { name: string } | null; user?: { email: string } | null },
+  toLearner: boolean,
+) {
+  const courseTitle = license.course?.title ?? "Your Course";
+  return toLearner
+    ? sendSeatInvitationEmail({
+        to, licenseKey, courseTitle, orgName: license.organization?.name ?? "Your organization", accepted: !!license.user,
+      })
+    : sendLicenseEmail({ to, licenseKey, courseTitle });
+}
+
+/**
+ * Why a license of an organization can't be reserved for this learner as well,
+ * or null. A second one would stay reserved for someone who cannot use it.
+ */
+async function secondSeat(
+  tx: Prisma.TransactionClient,
+  license: { id: string; courseId: string; organizationId: string | null; organization: { name: string } | null },
+  email: string,
+) {
+  if (!license.organizationId) return null;
+  await lockSeat(tx, license.organizationId, license.courseId, email);
+  const held = await tx.license.findFirst({
+    where: { ...seatOf(license.organizationId, license.courseId, email), id: { not: license.id } },
+    select: { status: true },
+  });
+  return held && `${email} ${held.status === "ACTIVE" ? "already has this course" : "is already invited to this course"} at ${license.organization?.name}.`;
 }
 
 export async function action({ request }: ActionFunctionArgs) {
@@ -207,26 +311,32 @@ export async function action({ request }: ActionFunctionArgs) {
 
     const license = await prisma.license.findUnique({
       where: { id },
-      include: { course: true },
+      include: { course: true, organization: { select: { name: true } }, user: { select: { email: true } } },
     });
     if (!license) return data({ error: "License not found" }, { status: 404 });
     if (license.status === "REVOKED") {
       return data({ error: "This license is revoked - cannot resend an activation email." }, { status: 400 });
     }
-    if (isPlaceholderEmail(license.customerEmail)) {
-      return data({ error: "No valid customer email on this license." }, { status: 400 });
+    // A key that is taken goes to its learner, not to the buyer of the order:
+    // a reserved seat opens for nobody else, and a redeemed one is theirs.
+    const invited = isInvited(license);
+    const to = invited ? license.assignedEmail! : license.user?.email ?? license.customerEmail;
+    if (!invited && isPlaceholderEmail(to)) {
+      return data(
+        { error: `Key ${license.key} has no customer email.` + (license.status === "PENDING" ? " Use Change Email to add one." : "") },
+        { status: 400 },
+      );
     }
 
-    const sent = await sendLicenseEmail({
-      to: license.customerEmail,
-      licenseKey: license.key,
-      courseTitle: license.course?.title ?? "Your Course",
-    });
+    const sent = await sendKey(to, license.key, license, invited || !!(license.organization && license.user));
     if (!sent.ok) {
-      return data({ error: `Email could not be sent: ${sent.error}` }, { status: 502 });
+      return data({ error: `Email to ${to} could not be sent: ${sent.error}` }, { status: 502 });
+    }
+    if (invited) {
+      await prisma.license.updateMany({ where: { id, assignedEmail: to, status: "PENDING" }, data: { invitedAt: new Date() } });
     }
 
-    return data({ success: true, message: `Email resent to ${license.customerEmail}.` });
+    return data({ success: true, message: `${invited ? "Invitation" : "Email"} resent to ${to}.` });
   }
 
   if (intent === "revoke") {
@@ -254,7 +364,10 @@ export async function action({ request }: ActionFunctionArgs) {
         (revoked?.user ? `, held by ${revoked.user.email}` : ", unredeemed") +
         ")",
     );
-    return data({ success: true, message: "License revoked — student access removed." });
+    return data({
+      success: true,
+      message: `Key ${revoked?.key} revoked` + (revoked?.user ? ` — ${revoked.user.email} no longer has access.` : "."),
+    });
   }
 
   if (intent === "restore") {
@@ -269,9 +382,12 @@ export async function action({ request }: ActionFunctionArgs) {
         status: true,
         userId: true,
         courseId: true,
+        organizationId: true,
+        assignedEmail: true,
         revokedReason: true,
         course: { select: { title: true } },
         user: { select: { email: true } },
+        organization: { select: { name: true } },
       },
     });
     if (!license) return data({ error: "License not found." }, { status: 404 });
@@ -292,7 +408,7 @@ export async function action({ request }: ActionFunctionArgs) {
     }
 
     const { userId, courseId } = license;
-    let outcome: "restored" | "changed" | { heldBy: string };
+    let outcome: "restored" | "changed" | { heldBy: string } | { refused: string };
     if (userId) {
       // Back to its holder. Locking the user row makes this wait for (or block)
       // a redeem or grant of the same course, so they can't end up with two
@@ -300,6 +416,8 @@ export async function action({ request }: ActionFunctionArgs) {
       outcome = await prisma.$transaction(async (tx) => {
         const other = await lockUserAndFindActiveLicense(tx, userId, courseId, license.id);
         if (other) return { heldBy: other.key };
+        const refused = license.user && await secondSeat(tx, license, license.user.email);
+        if (refused) return { refused };
         // Pinned to the holder and the reason checked above: if the account
         // was deleted or a refund re-revoked the key meanwhile, nothing changes.
         const r = await tx.license.updateMany({
@@ -315,11 +433,15 @@ export async function action({ request }: ActionFunctionArgs) {
       // anyone redeemed it), so it goes back to unused. redeemedAt and
       // customerEmail stay as they are: they are what keeps a key that has
       // been out in the world away from "Delete Unused Keys".
-      const r = await prisma.license.updateMany({
-        where: { id: license.id, status: "REVOKED", userId: null, revokedReason: license.revokedReason },
-        data: { status: "PENDING", revokedAt: null, revokedReason: null },
+      outcome = await prisma.$transaction(async (tx) => {
+        const refused = license.assignedEmail && await secondSeat(tx, license, license.assignedEmail);
+        if (refused) return { refused };
+        const r = await tx.license.updateMany({
+          where: { id: license.id, status: "REVOKED", userId: null, revokedReason: license.revokedReason },
+          data: { status: "PENDING", revokedAt: null, revokedReason: null },
+        });
+        return r.count === 0 ? "changed" as const : "restored" as const;
       });
-      outcome = r.count === 0 ? "changed" : "restored";
     }
 
     if (outcome === "changed") {
@@ -330,7 +452,7 @@ export async function action({ request }: ActionFunctionArgs) {
     }
     if (outcome !== "restored") {
       return data(
-        { error: `This student already has access to the course through key ${outcome.heldBy}.` },
+        { error: "refused" in outcome ? outcome.refused : `This student already has access to the course through key ${outcome.heldBy}.` },
         { status: 409 },
       );
     }
@@ -346,7 +468,9 @@ export async function action({ request }: ActionFunctionArgs) {
       success: true,
       message: userId
         ? `Access restored — ${license.user?.email ?? "the student"} can open "${license.course?.title ?? "the course"}" again.`
-        : `Key ${license.key} restored — nobody holds it, so it is unused again and can be redeemed.`,
+        : license.assignedEmail
+          ? `Key ${license.key} restored — it is reserved for ${license.assignedEmail} again, and the invitation they were sent works.`
+          : `Key ${license.key} restored — nobody holds it, so it is unused again and can be redeemed.`,
     });
   }
 
@@ -421,7 +545,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
     return data({
       success: true,
-      message: `Access granted — ${user.email} can open "${course.title}" now. Their key is ${granted.key}.`,
+      message: `Access granted — ${user.email} can open "${course.title}" now. Their key is ${granted.key}. No email was sent, so let them know.`,
     });
   }
 
@@ -447,6 +571,7 @@ export async function action({ request }: ActionFunctionArgs) {
       return data({ error: "Only a key someone is using can be released." }, { status: 400 });
     }
     const holderId = license.userId;
+    const fromShopify = !!license.shopifyOrderId && !isManualOrderId(license.shopifyOrderId);
     const holder = license.user?.email ?? license.customerEmail;
 
     // The seat gets a NEW key string: the old one stops working, so the
@@ -458,6 +583,8 @@ export async function action({ request }: ActionFunctionArgs) {
     //   the new key to the person who just lost the seat. A Shopify key keeps
     //   its buyer, who gets the new key from "Resend Email".
     // - isBulk: the redeem page must not pre-fill whatever address is stored.
+    // - assignedEmail: an organization's seat was reserved for the person who
+    //   just lost it. Without it the seat is available again for its managers.
     const releaseAs = (key: string) =>
       prisma.license.updateMany({
         where: { id, status: "ACTIVE", userId: holderId },
@@ -465,8 +592,10 @@ export async function action({ request }: ActionFunctionArgs) {
           key,
           status: "PENDING",
           userId: null,
+          assignedEmail: null,
+          invitedAt: null,
           isBulk: true,
-          ...(license.shopifyOrderId ? {} : { customerEmail: PLACEHOLDER_EMAIL }),
+          ...(fromShopify ? {} : { customerEmail: PLACEHOLDER_EMAIL }),
         },
       });
     let newKey = generateLicenseKey();
@@ -499,7 +628,7 @@ export async function action({ request }: ActionFunctionArgs) {
     );
 
     const buyer =
-      license.shopifyOrderId && !isPlaceholderEmail(license.customerEmail) ? license.customerEmail : null;
+      fromShopify && !isPlaceholderEmail(license.customerEmail) ? license.customerEmail : null;
     // Keys redeemed before the redeem page stopped filling in Shopify keys can
     // carry the holder's own address instead of a buyer's - don't call the
     // person who just lost the seat "the buyer".
@@ -568,9 +697,9 @@ export async function action({ request }: ActionFunctionArgs) {
     // holder's account was deleted comes back as REVOKED with userId null
     // (see users.tsx), and pinning PENDING made those impossible to clear.
     //
-    // Only the licence row goes. The order's ShopifyOrder row stays: it
-    // carries the cancellation, and the webhook locks it before the keys, so
-    // deleting it here (after the key) could also deadlock with a refund.
+    // Only the licence row goes. A Shopify order's own row stays: it carries
+    // the cancellation, and the webhook locks it before the keys, so deleting
+    // it here (after the key) could also deadlock with a refund.
     const r = await prisma.license.deleteMany({
       where: inUse ? { id } : { id, userId: null, redeemedAt: null },
     });
@@ -581,9 +710,12 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
+    const manual = isManualOrderId(license.shopifyOrderId);
+    const orderGone = manual && (await deleteEmptyManualOrders()) > 0;
+
     // For the message below: how much of the order is left, and whether
-    // Shopify cancelled it (then the webhook issues nothing for it again).
-    const order = license.shopifyOrderId
+    // Shopify cancelled it (then nothing is issued for it again).
+    const order = license.shopifyOrderId && !manual
       ? {
           left: await prisma.license.count({ where: { shopifyOrderId: license.shopifyOrderId } }),
           cancelled: !!(
@@ -605,28 +737,27 @@ export async function action({ request }: ActionFunctionArgs) {
           : license.redeemedAt
             ? ", redeemed before, no holder"
             : ", unredeemed") +
-        (license.shopifyOrderId ? `, Shopify order ${license.shopifyOrderId}` : "") +
+        (license.shopifyOrderId ? `, order ${license.shopifyOrderId}` : "") +
         ")",
     );
 
-    // What re-sending the order's webhook does now (the dialog says the same,
-    // but only this side knows whether the order was cancelled). Refunded and
-    // cancelled seats are remembered on the order, not on this key, so they
+    // What happens when Shopify sends the order again (the dialog says the
+    // same, but only this side knows whether the order was cancelled). Refunded
+    // and cancelled seats are remembered on the order, not on this key, so they
     // never come back. A key that knows its line item is topped up on its own;
     // an older one only comes back with the whole order, once no key is left.
     let shopifyNote = "";
     if (order) {
       shopifyNote =
         license.status === "REVOKED" && isMoneyRevocation(license.revokedReason)
-          ? " This seat was refunded or cancelled in Shopify, so re-sending the webhook will not issue a replacement key."
+          ? " It was refunded or cancelled in Shopify, so no new key is issued in its place."
           : order.cancelled
-            ? " This order was cancelled in Shopify, so re-sending its webhook will not issue a replacement key."
+            ? " Its order was cancelled in Shopify, so no new key is issued in its place."
             : license.shopifyLineItemId
-              ? " Re-sending this order's webhook from Shopify will issue a replacement key (a new key string) for this seat."
+              ? " If Shopify sends its order again, a new key is issued in its place."
               : order.left === 0
-                ? " That was the last key from this Shopify order, so re-sending its webhook will issue keys for its unrefunded seats again."
-                : " Re-sending this order's webhook issues keys again only once every key from this order has been deleted " +
-                  `(${order.left} still here).`;
+                ? " It was the last key of its Shopify order. If Shopify sends that order again, new keys are issued for every license of it that was not refunded."
+                : ` New keys are issued for its Shopify order only once all keys of that order have been deleted (${order.left} left).`;
     }
 
     return data({
@@ -634,7 +765,8 @@ export async function action({ request }: ActionFunctionArgs) {
       message:
         (license.userId
           ? "License deleted — the student has lost access to that course."
-          : "License key deleted.") + shopifyNote,
+          : "License key deleted.") +
+        (orderGone ? " It was the last key of its manual order, so the order is removed too." : shopifyNote),
     });
   }
 
@@ -676,12 +808,16 @@ export async function action({ request }: ActionFunctionArgs) {
     const id = String(formData.get("id") || "");
     const newEmail = String(formData.get("newEmail") || "").trim().toLowerCase();
     if (!id) return data({ error: "Missing license ID" }, { status: 400 });
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
-      return data({ error: "Enter a valid email address." }, { status: 400 });
-    }
+    // The same check as when the learner opens the account: an address it
+    // refuses would hold a key nobody can use.
+    const invalid = emailFormatError(newEmail);
+    if (invalid) return data({ error: invalid }, { status: 400 });
     const license = await prisma.license.findUnique({
       where: { id },
-      select: { key: true, status: true, userId: true, customerEmail: true, assignedEmail: true, course: { select: { title: true } } },
+      select: {
+        key: true, status: true, userId: true, customerEmail: true, assignedEmail: true, organizationId: true, courseId: true,
+        course: { select: { title: true } }, organization: { select: { name: true } },
+      },
     });
     if (!license) return data({ error: "License not found." }, { status: 404 });
     if (license.status !== "PENDING" || license.userId) {
@@ -690,13 +826,22 @@ export async function action({ request }: ActionFunctionArgs) {
         { status: 400 },
       );
     }
+    // An organization's seat is reserved for that learner, so its managers can't
+    // give it to someone else as well. The buyer of the order stays on it.
+    const invited = isInvited(license);
+    const reserve = invited || !!license.organizationId;
     let newKey = generateLicenseKey();
     const readdress = (key: string) =>
-      prisma.license.updateMany({
-        where: { id, status: "PENDING", userId: null },
-        data: { key, customerEmail: newEmail, ...(license.assignedEmail ? { assignedEmail: newEmail } : {}) },
+      prisma.$transaction(async (tx) => {
+        const refused = await secondSeat(tx, { id, ...license }, newEmail);
+        if (refused) return { refused, count: 0 };
+        const { count } = await tx.license.updateMany({
+          where: { id, status: "PENDING", userId: null, assignedEmail: license.assignedEmail },
+          data: { key, ...(reserve ? { assignedEmail: newEmail, invitedAt: new Date() } : { customerEmail: newEmail }) },
+        });
+        return { count, refused: null };
       });
-    let r: { count: number };
+    let r: Awaited<ReturnType<typeof readdress>>;
     try {
       r = await readdress(newKey);
     } catch (e: any) {
@@ -704,18 +849,21 @@ export async function action({ request }: ActionFunctionArgs) {
       newKey = generateLicenseKey();
       r = await readdress(newKey);
     }
+    if (r.refused) return data({ error: r.refused }, { status: 409 });
     if (r.count === 0) {
-      return data({ error: "This key was redeemed while you were looking at it. Reload and try again." }, { status: 409 });
+      return data({ error: "This key changed while you were looking at it. Reload and try again." }, { status: 409 });
     }
-    const sent = await sendLicenseEmail({ to: newEmail, licenseKey: newKey, courseTitle: license.course?.title ?? "Your Course" });
+    const sent = await sendKey(newEmail, newKey, license, reserve);
     console.warn(
-      `[licenses] ${admin.email} re-addressed key ${logKey(license.key)} from ${license.customerEmail} to ${newEmail} (new key ${logKey(newKey)})`,
+      `[licenses] ${admin.email} re-addressed key ${logKey(license.key)} from ${license.assignedEmail ?? license.customerEmail} to ${newEmail} (new key ${logKey(newKey)})`,
     );
     return data({
       success: true,
       message:
-        `Key re-addressed to ${newEmail}. The old key ${license.key} no longer works; the new key is ${newKey}` +
-        (sent.ok ? " and was emailed to them." : ` - the email could not be sent (${sent.error}), so give it to them yourself.`),
+        `${invited ? "Invitation re-addressed to" : reserve ? "License reserved for" : "Key re-addressed to"} ${newEmail}. ` +
+        `The old key ${license.key} no longer works; the new key is ${newKey}` +
+        (sent.ok ? " and was emailed to them." : "."),
+      ...(!sent.ok && { error: `The email to ${newEmail} could not be sent (${sent.error}). Give them the new key yourself, or use Resend.` }),
     });
   }
 
@@ -742,6 +890,8 @@ export async function action({ request }: ActionFunctionArgs) {
       .trim()
       .toLowerCase();
     const organizationId = String(formData.get("organizationId") || "") || null;
+    const rawReference = String(formData.get("reference") || "").trim();
+    const reference = cleanOrderName(rawReference);
     const count = parseInt(rawCount, 10);
 
     if (!count || isNaN(count) || count < 1 || count > 200) {
@@ -762,27 +912,71 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
-    if (organizationId && !(await prisma.organization.findUnique({ where: { id: organizationId }, select: { id: true } }))) {
+    const organization = organizationId && await prisma.organization.findUnique({ where: { id: organizationId }, select: { name: true } });
+    if (organizationId && !organization) {
       return data({ error: "Selected organization does not exist." }, { status: 400 });
     }
-    await prisma.$transaction(
-      Array.from({ length: count }).map(() =>
-        prisma.license.create({
-          data: {
+    if (organizationId && !rawReference) {
+      return data({ error: "Enter a manual order name for the organization's keys, e.g. Demo." }, { status: 400 });
+    }
+    if (rawReference && !reference) {
+      return data(
+        { error: "The manual order name can be up to 30 letters, numbers, spaces and dashes, and starts with a letter or number." },
+        { status: 400 },
+      );
+    }
+
+    const generate = () =>
+      prisma.$transaction(async (tx) => {
+        let order: { orderId: string; orderName: string } | null = null;
+        if (reference) {
+          order = nextManualOrder(reference, await tx.shopifyOrder.findMany({
+            where: { orderId: { startsWith: manualOrderIdBase(reference) } },
+            select: { orderId: true, orderName: true },
+          }));
+          await tx.shopifyOrder.create({
+            data: {
+              ...order,
+              organizationId,
+              customerEmail: customerEmail || null,
+              financialStatus: MANUAL_ORDER_STATUS,
+              lineItems: [{ title: course.title, quantity: count, courseIds: [courseId] }],
+            },
+          });
+        }
+        await tx.license.createMany({
+          data: Array.from({ length: count }, () => ({
             key: generateLicenseKey(),
             courseId,
             customerEmail: customerEmail || PLACEHOLDER_EMAIL,
-            status: "PENDING",
+            status: "PENDING" as const,
             isBulk: true,
             organizationId,
-          },
-        }),
-      ),
-    );
+            shopifyOrderId: order?.orderId ?? null,
+            shopifyOrderName: order?.orderName ?? null,
+          })),
+        });
+        return order;
+      });
+    let order: Awaited<ReturnType<typeof generate>>;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        order = await generate();
+        break;
+      } catch (e: any) {
+        // Another batch took this order number (or a key collided): nothing
+        // was saved, so number it again.
+        if (e?.code !== "P2002" || attempt === 3) throw e;
+      }
+    }
 
     return data({
       success: true,
-      message: `${count} license key${count > 1 ? "s" : ""} generated for "${course.title}".`,
+      message:
+        `${count} license key${count > 1 ? "s" : ""} generated for "${course.title}"` +
+        (order ? ` under order ${order.orderName}` : "") +
+        (organization ? ` for ${organization.name}.` : ".") +
+        (customerEmail ? ` No email was sent to ${customerEmail}${organization ? "." : `: use Resend Email in the key's menu.`}` : ""),
     });
   }
 
@@ -812,7 +1006,7 @@ function DeleteLicenseDialog({
   // seat's key may already be with the next learner.
   const noHolder = inUse && !license.userId;
   const released = noHolder && license.status === "PENDING";
-  const fromShopify = !!license.shopifyOrderId;
+  const fromShopify = !!license.shopifyOrderId && !isManualOrderId(license.shopifyOrderId);
   const [typed, setTyped] = useState("");
   const busy = fetcher.state !== "idle";
 
@@ -831,10 +1025,10 @@ function DeleteLicenseDialog({
             : license.shopifyOrderId}
         </strong>.{" "}
         {license.status === "REVOKED" && isMoneyRevocation(license.revokedReason)
-          ? "This seat was refunded or cancelled in Shopify, so re-sending the webhook will not issue a replacement key."
+          ? "It was refunded or cancelled in Shopify, so no new key is issued in its place."
           : license.shopifyLineItemId
-            ? "Re-sending this order's webhook from Shopify will issue a replacement key (a new key string) for this seat, unless the order has been cancelled."
-            : "Re-sending this order's webhook issues keys again only once every key from this order has been deleted, and not at all if the order has been cancelled."}
+            ? "If Shopify sends that order again, a new key is issued in its place, unless the order has been cancelled."
+            : "New keys are issued for that order only once all its keys have been deleted, and none if the order has been cancelled."}
       </span>
     </div>
   );
@@ -848,143 +1042,120 @@ function DeleteLicenseDialog({
     }
   }, [fetcher.state, fetcher.data, onClose, onDone]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 shrink-0">
-          <h3 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-            <Trash2 size={16} className="text-red-600" /> Delete license key
-          </h3>
-          <button
-            onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 p-1 rounded hover:bg-gray-100 transition-colors"
-          >
-            <X size={18} />
-          </button>
+    <Modal wide busy={busy} error={fetcher.data?.error} onClose={onClose} title={<><Trash2 size={16} className="text-red-600" /> Delete license key</>}>
+      <fetcher.Form method="post">
+      <input type="hidden" name="intent" value="delete_license" />
+      <input type="hidden" name="id" value={license.id} />
+      <div className="p-6 space-y-4">
+        <div className="rounded-lg bg-gray-50 border border-gray-200 px-4 py-3 text-sm">
+          <p className="font-mono font-semibold text-gray-900 break-all">{license.key}</p>
+          <p className="text-gray-600 mt-1">{license.course?.title ?? "Unknown course"}</p>
+          <p className="text-gray-500 text-xs mt-1">
+            {license.userId
+              ? `Held by ${license.user?.email ?? license.customerEmail}`
+              : released
+                ? "Released seat - redeemed before, nobody holds it now"
+                : noHolder
+                  ? "Redeemed before - nobody holds it now"
+                  : "Never redeemed"}
+            {" \u00b7 "}
+            {license.status}
+          </p>
         </div>
 
-        <div className="p-6 space-y-4 overflow-y-auto">
-          <div className="rounded-lg bg-gray-50 border border-gray-200 px-4 py-3 text-sm">
-            <p className="font-mono font-semibold text-gray-900 break-all">{license.key}</p>
-            <p className="text-gray-600 mt-1">{license.course?.title ?? "Unknown course"}</p>
-            <p className="text-gray-500 text-xs mt-1">
-              {license.userId
-                ? `Held by ${license.user?.email ?? license.customerEmail}`
-                : released
-                  ? "Released seat - redeemed before, nobody holds it now"
-                  : noHolder
-                    ? "Redeemed before - nobody holds it now"
-                    : "Never redeemed"}
-              {" \u00b7 "}
-              {license.status}
-            </p>
-          </div>
-
-          {fetcher.data?.error && (
-            <div className="rounded-lg bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 text-sm flex items-start gap-2">
-              <AlertCircle size={14} className="shrink-0 mt-0.5" /> {fetcher.data.error}
-            </div>
-          )}
-
-          {inUse ? (
-            <>
-              <div className="rounded-lg bg-red-50 border border-red-200 text-red-800 px-4 py-3 text-sm space-y-2">
-                <p className="font-semibold">
-                  {noHolder ? "This key was redeemed before." : "This key has been redeemed."}
-                </p>
-                <ul className="list-disc pl-5 space-y-1 text-[13px]">
-                  <li>
-                    {released
-                      ? "It is a released seat: nobody holds it now, but if you already gave the key to the next learner, it stops working for them."
-                      : noHolder
-                        ? "Nobody holds it now."
-                        : "The student loses access to this course immediately."}
-                  </li>
-                  <li>The key itself is gone and cannot be re-created.</li>
-                  <li>
-                    This row is also the record of the sale. Revenue on the
-                    dashboard and the license export both drop accordingly.
-                  </li>
-                  <li>
-                    Their progress is kept, and a certificate they have already
-                    earned stays valid.
-                  </li>
-                  <li>
-                    Quiz attempts are kept too, so a replacement key will not
-                    give them fresh attempts.
-                  </li>
-                </ul>
-                <p className="text-[13px]">
-                  <a href="/reports/export" className="underline font-medium">
-                    Export the license list
-                  </a>{" "}
-                  first if you need a record of it.
-                </p>
-              </div>
-
-              {shopifyNote}
-
-              <div className="rounded-lg bg-blue-50 border border-blue-200 text-blue-800 px-4 py-3 text-sm">
-                <strong>Revoke Access</strong> removes the course just as
-                effectively and keeps the record of the sale. Delete is for keys
-                that should never have existed.
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                  Type <span className="font-mono font-semibold">DELETE</span> to confirm
-                </label>
-                <input
-                  value={typed}
-                  onChange={(e) => setTyped(e.target.value)}
-                  autoFocus
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-red-500"
-                  placeholder="DELETE"
-                />
-              </div>
-            </>
-          ) : (
-            <>
-              <p className="text-sm text-gray-600">
-                {isPlaceholderEmail(license.customerEmail)
-                  ? "Nobody has used this key, so nothing is lost but the key itself."
-                  : `Nobody has redeemed this key yet, but it is addressed to ${license.customerEmail}. If they already have it, it stops working.`}
+        {inUse ? (
+          <>
+            <div className="rounded-lg bg-red-50 border border-red-200 text-red-800 px-4 py-3 text-sm space-y-2">
+              <p className="font-semibold">
+                {noHolder ? "This key was redeemed before." : "This key has been redeemed."}
               </p>
-              {shopifyNote}
-            </>
-          )}
-        </div>
+              <ul className="list-disc pl-5 space-y-1 text-[13px]">
+                <li>
+                  {released
+                    ? "It is a released seat: nobody holds it now, but if you already gave the key to the next learner, it stops working for them."
+                    : noHolder
+                      ? "Nobody holds it now."
+                      : "The student loses access to this course immediately."}
+                </li>
+                <li>The key itself is gone and cannot be re-created.</li>
+                <li>
+                  This row is also the only record of the license. It disappears
+                  from the license export, and the license counts on the
+                  dashboard and in Reports go down.
+                </li>
+                <li>
+                  Their progress is kept, and a certificate they have already
+                  earned stays valid.
+                </li>
+                <li>
+                  Quiz attempts are kept too, so a replacement key will not
+                  give them fresh attempts.
+                </li>
+              </ul>
+              <p className="text-[13px]">
+                <a href="/reports/export" className="underline font-medium">
+                  Export the license list
+                </a>{" "}
+                first if you need a record of it.
+              </p>
+            </div>
 
-        <div className="flex justify-end gap-2 px-6 py-4 bg-gray-50 border-t border-gray-200">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-lg hover:bg-white transition-colors"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={busy || (inUse && typed !== "DELETE")}
-            onClick={() =>
-              fetcher.submit(
-                { intent: "delete_license", id: license.id, confirm: inUse ? typed : "" },
-                { method: "post" },
-              )
-            }
-            className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 transition-colors"
-          >
-            {busy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-            Delete key
-          </button>
-        </div>
+            {shopifyNote}
+
+            <div className="rounded-lg bg-blue-50 border border-blue-200 text-blue-800 px-4 py-3 text-sm">
+              <strong>Revoke Access</strong> removes the course just as
+              effectively and keeps the record. Delete is for keys that should
+              never have existed.
+            </div>
+
+            <label className="block text-sm font-medium text-gray-700">
+              Type <span className="font-mono font-semibold">DELETE</span> to confirm
+              <input
+                name="confirm"
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+                className="mt-1.5 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono font-normal focus:outline-none focus:border-red-500"
+                placeholder="DELETE"
+              />
+            </label>
+          </>
+        ) : (
+          <>
+            <p className="text-sm text-gray-600">
+              {isInvited(license)
+                ? `This key is reserved for ${license.assignedEmail}, who has not accepted the invitation yet. The link they were sent stops working, and the organization has one license less.`
+                : license.organization
+                ? `Nobody has used this key yet, but it is one of the licenses of ${license.organization.name}, which has one less afterwards.`
+                : isPlaceholderEmail(license.customerEmail)
+                ? "Nobody has used this key, so nothing is lost but the key itself."
+                : `Nobody has redeemed this key yet, but it is addressed to ${license.customerEmail}. If they already have it, it stops working.`}
+            </p>
+            {shopifyNote}
+          </>
+        )}
       </div>
-    </div>
+
+      <div className="sticky bottom-0 flex justify-end gap-2 px-6 py-4 bg-gray-50 border-t border-gray-200">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onClose}
+          className="px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-lg hover:bg-white disabled:opacity-50 transition-colors"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          disabled={busy || (inUse && typed !== "DELETE")}
+          className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 transition-colors"
+        >
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+          Delete key
+        </button>
+      </div>
+      </fetcher.Form>
+    </Modal>
   );
 }
 
@@ -1017,97 +1188,75 @@ function CleanupDialog({
     }
   }, [fetcher.state, fetcher.data, onClose, onDone]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200">
-          <h3 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-            <Trash2 size={16} className="text-red-600" /> Delete unused keys
-          </h3>
-          <button
-            onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 p-1 rounded hover:bg-gray-100 transition-colors"
+    <Modal busy={busy} error={fetcher.data?.error} onClose={onClose} title={<><Trash2 size={16} className="text-red-600" /> Delete unused keys</>}>
+      <div className="p-6 space-y-4">
+        <p className="text-sm text-gray-600">
+          Deletes the never-issued keys of the selected course that belong to{" "}
+          <strong>no organization, order or customer</strong>. The filters on
+          the license list do not limit this cleanup.
+        </p>
+        <p className="text-xs text-gray-500">
+          Redeemed, revoked, purchased, invited and customer-addressed keys
+          are kept, and so are all keys of an organization.
+        </p>
+
+        <div>
+          <label htmlFor="unused-course" className="block text-sm font-medium text-gray-700 mb-1.5">Course</label>
+          <select
+            id="unused-course"
+            value={courseId}
+            onChange={(e) => setCourseId(e.target.value)}
+            className="w-full border border-gray-300 rounded-lg py-2 pl-3 pr-8 text-sm focus:border-brand-navy focus:ring-brand-navy"
           >
-            <X size={18} />
-          </button>
+            <option value="">Select a course…</option>
+            {courses.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title} ({unusedByCourse[c.id] ?? 0} never issued)
+              </option>
+            ))}
+          </select>
         </div>
 
-        <div className="p-6 space-y-4">
-          <p className="text-sm text-gray-600">
-            Clears out keys that were generated here and never went anywhere —
-            the usual tidy-up after generating a batch for the wrong course.
-          </p>
-          <p className="text-xs text-gray-500">
-            Anything redeemed, revoked, bought through Shopify or emailed to a
-            named customer is left alone, even if it has not been redeemed yet.
-          </p>
-
-          {fetcher.data?.error && (
-            <div className="rounded-lg bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 text-sm flex items-start gap-2">
-              <AlertCircle size={14} className="shrink-0 mt-0.5" /> {fetcher.data.error}
-            </div>
-          )}
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1.5">Course</label>
-            <select
-              value={courseId}
-              onChange={(e) => setCourseId(e.target.value)}
-              className="w-full border border-gray-300 rounded-lg py-2 pl-3 pr-8 text-sm focus:border-brand-navy focus:ring-brand-navy"
-            >
-              <option value="">Select a course…</option>
-              {courses.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.title} ({unusedByCourse[c.id] ?? 0} never issued)
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {courseId && (
-            <div className="rounded-lg bg-gray-50 border border-gray-200 px-4 py-3 text-sm space-y-1">
-              <p className={count > 0 ? "text-gray-900 font-medium" : "text-gray-500"}>
-                {count > 0
-                  ? `${count} never-issued key${count > 1 ? "s" : ""} will be deleted.`
-                  : "No never-issued keys for this course."}
+        {courseId && (
+          <div className="rounded-lg bg-gray-50 border border-gray-200 px-4 py-3 text-sm space-y-1">
+            <p className={count > 0 ? "text-gray-900 font-medium" : "text-gray-500"}>
+              {count > 0
+                ? `${count} never-issued key${count > 1 ? "s" : ""} will be deleted.`
+                : "No never-issued keys for this course."}
+            </p>
+            {kept > 0 && (
+              <p className="text-gray-600 text-[13px]">
+                {kept} other unredeemed key{kept > 1 ? "s" : ""} already went to a
+                customer or an organization and {kept > 1 ? "are" : "is"} being kept.
               </p>
-              {kept > 0 && (
-                <p className="text-gray-600 text-[13px]">
-                  {kept} other unredeemed key{kept > 1 ? "s" : ""} already went to a
-                  customer and {kept > 1 ? "are" : "is"} being kept.
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="flex justify-end gap-2 px-6 py-4 bg-gray-50 border-t border-gray-200">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-lg hover:bg-white transition-colors"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={busy || !courseId || count === 0}
-            onClick={() =>
-              fetcher.submit({ intent: "delete_unused", courseId }, { method: "post" })
-            }
-            className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 transition-colors"
-          >
-            {busy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-            Delete {count > 0 ? count : ""} key{count === 1 ? "" : "s"}
-          </button>
-        </div>
+            )}
+          </div>
+        )}
       </div>
-    </div>
+
+      <div className="sticky bottom-0 flex justify-end gap-2 px-6 py-4 bg-gray-50 border-t border-gray-200">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onClose}
+          className="px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-lg hover:bg-white disabled:opacity-50 transition-colors"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={busy || !courseId || count === 0}
+          onClick={() =>
+            fetcher.submit({ intent: "delete_unused", courseId }, { method: "post" })
+          }
+          className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 transition-colors"
+        >
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+          Delete {count > 0 ? count : ""} key{count === 1 ? "" : "s"}
+        </button>
+      </div>
+    </Modal>
   );
 }
 
@@ -1135,112 +1284,86 @@ function GrantAccessDialog({
     }
   }, [fetcher.state, fetcher.data, onClose, onDone]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200">
-          <h3 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-            <UserPlus size={16} className="text-brand-navy" /> Grant course access
-          </h3>
-          <button
-            onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 p-1 rounded hover:bg-gray-100 transition-colors"
-          >
-            <X size={18} />
-          </button>
+    <Modal busy={busy} error={fetcher.data?.error} onClose={onClose} title={<><UserPlus size={16} className="text-brand-navy" /> Grant course access</>}>
+      <fetcher.Form method="post">
+        <input type="hidden" name="intent" value="grant" />
+        <div className="p-6 space-y-4">
+          <p className="text-sm text-gray-600">
+            Opens a course for an account that already exists, with no key to
+            send and wait on. A key is still created, already redeemed by
+            them, so it appears in this list and can be revoked or released
+            like any other. No email is sent.
+          </p>
+
+          <div>
+            <label htmlFor="grant-email" className="block text-sm font-medium text-gray-700 mb-1.5">
+              Account email <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="grant-email"
+              type="email"
+              name="email"
+              required
+              defaultValue={defaultEmail}
+              placeholder="student@example.com"
+              className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 px-3 text-sm"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="grant-course" className="block text-sm font-medium text-gray-700 mb-1.5">
+              Course <span className="text-red-600">*</span>
+            </label>
+            {courses.length === 0 ? (
+              <div className="rounded-lg bg-amber-50 border border-amber-200 text-amber-700 px-4 py-3 text-sm">
+                No courses exist yet. Please{" "}
+                <a href="/courses" className="underline font-medium">
+                  add a course
+                </a>{" "}
+                first.
+              </div>
+            ) : (
+              <select
+                id="grant-course"
+                name="courseId"
+                required
+                defaultValue=""
+                className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 pl-3 pr-8 text-sm"
+              >
+                <option value="" disabled>
+                  Select a course…
+                </option>
+                {courses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
 
-        <fetcher.Form method="post">
-          <input type="hidden" name="intent" value="grant" />
-          <div className="p-6 space-y-4">
-            <p className="text-sm text-gray-600">
-              Opens a course for an account that already exists, with no key to
-              send and wait on. A key is still created, already redeemed by
-              them, so it appears in this list and can be revoked or released
-              like any other.
-            </p>
-
-            {fetcher.data?.error && (
-              <div className="rounded-lg bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 text-sm flex items-start gap-2">
-                <AlertCircle size={14} className="shrink-0 mt-0.5" /> {fetcher.data.error}
-              </div>
-            )}
-
-            <div>
-              <label htmlFor="grant-email" className="block text-sm font-medium text-gray-700 mb-1.5">
-                Account email <span className="text-red-500">*</span>
-              </label>
-              <input
-                id="grant-email"
-                type="email"
-                name="email"
-                required
-                autoFocus
-                defaultValue={defaultEmail}
-                placeholder="student@example.com"
-                className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 px-3 text-sm"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="grant-course" className="block text-sm font-medium text-gray-700 mb-1.5">
-                Course <span className="text-red-500">*</span>
-              </label>
-              {courses.length === 0 ? (
-                <div className="rounded-lg bg-amber-50 border border-amber-200 text-amber-700 px-4 py-3 text-sm">
-                  No courses exist yet. Please{" "}
-                  <a href="/courses" className="underline font-medium">
-                    add a course
-                  </a>{" "}
-                  first.
-                </div>
-              ) : (
-                <select
-                  id="grant-course"
-                  name="courseId"
-                  required
-                  defaultValue=""
-                  className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 pl-3 pr-8 text-sm"
-                >
-                  <option value="" disabled>
-                    Select a course…
-                  </option>
-                  {courses.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.title}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2 px-6 py-4 bg-gray-50 border-t border-gray-200">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-lg hover:bg-white transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={busy || courses.length === 0}
-              className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-brand-navy rounded-lg hover:bg-brand-navy-dark disabled:opacity-50 transition-colors"
-            >
-              {busy ? <Loader2 size={14} className="animate-spin" /> : <UserPlus size={14} />}
-              Grant access
-            </button>
-          </div>
-        </fetcher.Form>
-      </div>
-    </div>
+        <div className="sticky bottom-0 flex justify-end gap-2 px-6 py-4 bg-gray-50 border-t border-gray-200">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            className="px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-lg hover:bg-white disabled:opacity-50 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={busy || courses.length === 0}
+            className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-brand-navy rounded-lg hover:bg-brand-navy-dark disabled:opacity-50 transition-colors"
+          >
+            {busy ? <Loader2 size={14} className="animate-spin" /> : <UserPlus size={14} />}
+            Grant access
+          </button>
+        </div>
+      </fetcher.Form>
+    </Modal>
   );
 }
 
@@ -1255,11 +1378,6 @@ const statusStyles: Record<string, string> = {
   ACTIVE: "bg-green-100 text-green-800",
   PENDING: "bg-yellow-100 text-yellow-800",
   REVOKED: "bg-red-100 text-red-800",
-};
-const StatusIcon = ({ status }: { status: string }) => {
-  if (status === "ACTIVE") return <CheckCircle2 size={12} />;
-  if (status === "PENDING") return <Clock size={12} />;
-  return <Ban size={12} />;
 };
 
 /** Copy text to clipboard; falls back to execCommand on non-secure (http) origins. */
@@ -1296,191 +1414,350 @@ function useCopy(text: string) {
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
-  return { copied, copy };
+  const status = <span role="status" className="sr-only">{copied && "Copied"}</span>;
+  return { copied, copy, status };
 }
 
 /** Key chip shown in the table — click the chip or the icon to copy. */
 function InlineCopyKey({ licenseKey }: { licenseKey: string }) {
-  const { copied, copy } = useCopy(licenseKey);
+  const { copied, copy, status } = useCopy(licenseKey);
   return (
-    <button
-      type="button"
-      onClick={copy}
-      title={copied ? "Copied!" : "Click to copy"}
-      className="group/key inline-flex items-center gap-1.5 font-mono text-xs bg-gray-100 hover:bg-gray-200 text-slate-800 pl-2 pr-1.5 py-0.5 rounded transition-colors cursor-pointer"
-    >
-      <span className="select-all">{licenseKey}</span>
-      {copied ? (
-        <Check size={12} className="text-green-600 shrink-0" />
-      ) : (
-        <Copy
-          size={12}
-          className="text-gray-400 group-hover/key:text-gray-700 shrink-0"
-        />
-      )}
-    </button>
-  );
-}
-
-/** Dropdown-menu variant. */
-function CopyKeyButton({ licenseKey }: { licenseKey: string }) {
-  const { copied, copy } = useCopy(licenseKey);
-  return (
-    <button
-      onClick={copy}
-      className="flex w-full items-center gap-2 px-4 py-2 text-xs text-left text-gray-700 hover:bg-gray-50 cursor-pointer"
-    >
-      {copied ? (
-        <>
-          <Check size={11} className="text-green-500" />
-          <span className="text-green-600">Copied!</span>
-        </>
-      ) : (
-        <>
-          <Copy size={11} />
-          Copy Key
-        </>
-      )}
-    </button>
-  );
-}
-
-function ResendEmailButton({ licenseId }: { licenseId: string }) {
-  const fetcher = useFetcher<typeof action>();
-  const isSending = fetcher.state === "submitting";
-  const sent = fetcher.data && "success" in fetcher.data && fetcher.data.success;
-
-  return (
-    <fetcher.Form method="post">
-      <input type="hidden" name="intent" value="resend_email" />
-      <input type="hidden" name="id" value={licenseId} />
+    <>
       <button
-        type="submit"
-        disabled={isSending}
-        className="flex w-full items-center gap-2 px-4 py-2 text-xs text-left text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+        type="button"
+        onClick={copy}
+        title={copied ? "Copied!" : "Click to copy"}
+        className="group/key -my-2 inline-flex items-center gap-1.5 py-2 text-xs font-bold text-brand-navy hover:underline cursor-pointer"
       >
-        {isSending ? (
-          <><Loader2 size={11} className="animate-spin" /> Sending…</>
-        ) : sent ? (
-          <><Check size={11} className="text-green-500" /><span className="text-green-600">Sent!</span></>
+        <span className="select-all">{licenseKey}</span>
+        {copied ? (
+          <Check size={12} className="text-green-600 shrink-0" />
         ) : (
-          <><Mail size={11} /> Resend Email</>
+          <Copy
+            size={12}
+            className="text-gray-500 group-hover/key:text-gray-700 shrink-0"
+          />
         )}
       </button>
-    </fetcher.Form>
+      {status}
+    </>
+  );
+}
+
+/** Menu variant. The menu stays open to show that the key was copied. */
+function CopyKeyButton({ licenseKey }: { licenseKey: string }) {
+  const { copied, copy, status } = useCopy(licenseKey);
+  return (
+    <>
+      <button type="button" className={menuItem} onClick={(e) => { e.stopPropagation(); copy(); }}>
+        {copied
+          ? <><Check size={12} className="text-green-600" /> <span className="text-green-700">Copied!</span></>
+          : <><Copy size={12} /> Copy Key</>}
+      </button>
+      {status}
+    </>
+  );
+}
+
+const fieldClass = "mt-1 block w-full h-9.5 xl:h-9 rounded-md border border-gray-300 bg-white px-2 text-sm xl:text-xs 2xl:text-[13px] font-normal focus:ring-brand-navy focus:border-brand-navy";
+
+type Filters = { q: string; organizationId: string; orderId: string; courseId: string; status: string };
+
+function LicenseFilters({ filters, orders, courses, organizations, organizationOptions }: {
+  filters: Filters;
+  orders: { orderId: string; orderName: string | null; organizationId: string | null }[];
+  courses: { id: string; title: string }[];
+  organizations: { id: string }[];
+  organizationOptions: ReactNode;
+}) {
+  const { organizationId, orderId, courseId } = filters;
+  const [draft, setDraft] = useDraft(filters);
+  const control = (name: keyof Filters) => ({
+    name, className: fieldClass, value: draft[name],
+    onChange: (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setDraft({ ...draft, [name]: e.target.value }),
+  });
+  return (
+    <Form
+      method="get"
+      className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[1.1fr_1.35fr_0.85fr_2.05fr_0.85fr_auto] items-end bg-white p-4 shadow-sm border border-gray-200 rounded-lg text-xs text-gray-700 font-semibold"
+    >
+      <label className="min-w-0">
+        Search
+        <input {...control("q")} type="search" aria-label="Search licenses" placeholder="Key, name, email…" />
+      </label>
+      <label className="min-w-0">
+        Organization
+        <select {...control("organizationId")}>
+          <option value="">All organizations</option>
+          {organizationId && !organizations.some((o) => o.id === organizationId) && (
+            <option value={organizationId}>Unknown organization</option>
+          )}
+          {organizationOptions}
+        </select>
+      </label>
+      <label className="min-w-0">
+        Order / allocation
+        <select {...control("orderId")}>
+          <option value="">All orders</option>
+          {orderId && !orders.some((o) => o.orderId === orderId) && (
+            <option value={orderId}>#{orderId}</option>
+          )}
+          {/* Only the chosen organization's orders. */}
+          {orders.filter((o) => !draft.organizationId || o.organizationId === draft.organizationId).map((o) => (
+            <option key={o.orderId} value={o.orderId}>{o.orderName ?? `#${o.orderId}`}</option>
+          ))}
+        </select>
+      </label>
+      <label className="min-w-0">
+        Course
+        <select {...control("courseId")}>
+          <option value="">All courses</option>
+          {courseId && !courses.some((c) => c.id === courseId) && (
+            <option value={courseId}>Unknown course</option>
+          )}
+          {courses.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
+        </select>
+      </label>
+      <label className="min-w-0">
+        License status
+        <select {...control("status")}>
+          <option value="ALL">All statuses</option>
+          <option value="ACTIVE">Active</option>
+          <option value="PENDING">Pending</option>
+          <option value="REVOKED">Revoked</option>
+        </select>
+      </label>
+      <div className="flex gap-2 text-sm font-medium">
+        <button type="submit" className="bg-brand-navy text-white px-5 py-2 rounded-md hover:bg-brand-navy-dark">
+          Apply
+        </button>
+        <Link to="/licenses" className="px-4 py-2 rounded-md border border-gray-300 text-brand-navy hover:bg-gray-50">
+          Reset
+        </Link>
+      </div>
+    </Form>
+  );
+}
+
+// ── Generate a batch of keys ─────────────────────────────────────────
+
+function GenerateDialog({ courses, organizationOptions, organizationId, onClose, onDone }: {
+  courses: { id: string; title: string }[];
+  organizationOptions: ReactNode[];
+  organizationId: string;
+  onClose: () => void;
+  onDone: (message: string) => void;
+}) {
+  const fetcher = useFetcher<any>();
+  const busy = fetcher.state !== "idle";
+  const [bulkOrg, setBulkOrg] = useState(organizationId);
+
+  useEffect(() => {
+    if (fetcher.state === "idle" && fetcher.data?.success) {
+      onDone(fetcher.data.message);
+      onClose();
+    }
+  }, [fetcher.state, fetcher.data, onClose, onDone]);
+
+  return (
+    <Modal busy={busy} error={fetcher.data?.error} onClose={onClose} title={<><Key size={16} className="text-brand-navy" /> Generate Bulk License Keys</>}>
+      {/* flushSync disables the button before a double click's second click, which would make a second order. */}
+      <fetcher.Form method="post" className="p-6 space-y-4"
+        onSubmit={(e) => { e.preventDefault(); fetcher.submit(e.currentTarget, { flushSync: true }); }}>
+        <input type="hidden" name="intent" value="generate_bulk" />
+
+        <div>
+          <label htmlFor="bulk-course" className="block text-sm font-medium text-gray-700 mb-1.5">
+            Course <span className="text-red-600">*</span>
+          </label>
+          {courses.length === 0 ? (
+            <div className="rounded-lg bg-amber-50 border border-amber-200 text-amber-700 px-4 py-3 text-sm">
+              No courses exist yet. Please{" "}
+              <a href="/courses" className="underline font-medium">
+                add a course
+              </a>{" "}
+              before generating license keys.
+            </div>
+          ) : (
+            <select
+              id="bulk-course"
+              name="courseId"
+              required
+              defaultValue=""
+              className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 pl-3 pr-8 text-sm"
+            >
+              <option value="" disabled>
+                Select a course…
+              </option>
+              {courses.map((c: any) => (
+                <option key={c.id} value={c.id}>
+                  {c.title}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <div>
+          <label htmlFor="bulk-email" className="block text-sm font-medium text-gray-700 mb-1.5">
+            Customer Email{" "}
+            <span className="text-gray-500 font-normal">(optional)</span>
+          </label>
+          <input
+            id="bulk-email"
+            type="email"
+            name="customerEmail"
+            placeholder="customer@example.com"
+            className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 px-3 text-sm"
+          />
+          <p className="text-xs text-gray-500 mt-1">
+            Leave blank for unassigned bulk keys. No email is sent to this address.
+          </p>
+        </div>
+
+        {organizationOptions.length > 0 && (
+          <div>
+            <label htmlFor="bulk-organization" className="block text-sm font-medium text-gray-700 mb-1.5">
+              Organization <span className="text-gray-500 font-normal">(optional)</span>
+            </label>
+            <select
+              id="bulk-organization"
+              name="organizationId"
+              value={bulkOrg}
+              onChange={(e) => setBulkOrg(e.target.value)}
+              className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 pl-3 pr-8 text-sm"
+            >
+              <option value="">None</option>
+              {organizationOptions}
+            </select>
+            <p className="text-xs text-gray-500 mt-1">Adds the keys to that organization, for its managers to assign.</p>
+          </div>
+        )}
+
+        <div>
+          <label htmlFor="manual-reference" className="block text-sm font-medium text-gray-700 mb-1.5">
+            Manual Order / Reference Number{bulkOrg && <span className="text-red-600"> *</span>}
+          </label>
+          <input
+            id="manual-reference"
+            name="reference"
+            maxLength={30}
+            required={!!bulkOrg}
+            placeholder="e.g., Demo"
+            className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 px-3 text-sm"
+          />
+          <p className="text-xs text-gray-500 mt-1">
+            Required for manual organization orders. Type only the name; the number is added: Demo-001, then Demo-002.
+          </p>
+        </div>
+
+        <div>
+          <label htmlFor="bulk-count" className="block text-sm font-medium text-gray-700 mb-1.5">
+            Number of Keys <span className="text-red-600">*</span>
+          </label>
+          <input
+            id="bulk-count"
+            type="number"
+            name="count"
+            defaultValue={10}
+            min={1}
+            max={200}
+            required
+            className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 px-3 text-sm"
+          />
+          <p className="text-xs text-gray-500 mt-1">
+            Min 1, max 200 keys per batch.
+          </p>
+        </div>
+
+        <div className="pt-2 flex justify-end gap-3">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={busy || courses.length === 0}
+            className="px-4 py-2 text-sm font-medium text-white bg-brand-navy rounded-lg hover:bg-brand-navy-dark transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {busy ? "Generating…" : "Generate Keys"}
+          </button>
+        </div>
+      </fetcher.Form>
+    </Modal>
   );
 }
 
 export default function LicenseManagement() {
   const {
     licenses, courses, statusFilter, q, page, totalPages, totalCount,
+    organizationId, orderId, courseId, orders, orderSummary,
     unusedByCourse, keptByCourse, attentionOrders, organizations,
   } = useLoaderData<typeof loader>();
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [generateOpen, setGenerateOpen] = useState(false);
   /** The licence the admin is about to delete, or null when the dialog is shut. */
   const [pendingDelete, setPendingDelete] = useState<any | null>(null);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [grantOpen, setGrantOpen] = useState(false);
   /** Set by a dialog once its delete succeeded, so the page can confirm it
    *  after the dialog has closed. */
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ ok: string } | null>(null);
+  const onDone = useCallback((ok: string) => setNotice({ ok }), []);
   const fetcher = useFetcher<typeof action>();
 
-  const isSubmitting = fetcher.state === "submitting";
-  const actionResult = fetcher.data;
+  const busy = fetcher.state !== "idle";
 
-  const modalSuccess =
-    actionResult && "success" in actionResult && actionResult.success;
-
-  // Row actions (revoke, restore, release) report here, refusals included -
-  // a restore turned down with a 409 must not look like nothing happened.
-  const bannerOk = !!(actionResult && "success" in actionResult && actionResult.success);
-  const bannerText = !actionResult
-    ? null
-    : "message" in actionResult
-      ? actionResult.message
-      : "error" in actionResult
-        ? actionResult.error
-        : null;
-
-  const openBulkModal = () => {
-    // This modal shares the page fetcher with the row actions, so a revoke or
-    // restore result still sitting in it would show up as the modal's own
-    // error - or, being a success, close it at once.
-    if (fetcher.state === "idle") fetcher.reset();
-    setIsModalOpen(true);
-  };
-
-  const pageUrl = (p: number) => {
+  const filters = { q, organizationId, orderId, courseId, status: statusFilter };
+  const filterUrl = (changes: Partial<typeof filters> & { page?: number } = {}) => {
     const params = new URLSearchParams();
-    if (statusFilter !== "ALL") params.set("status", statusFilter);
-    if (q) params.set("q", q);
-    params.set("page", String(p));
-    return `?${params.toString()}`;
+    for (const [key, value] of Object.entries({ ...filters, ...changes })) {
+      if (value && !(key === "status" && value === "ALL")) params.set(key, String(value));
+    }
+    return params.size ? `/licenses?${params}` : "/licenses";
   };
+  // Organizations are ordered by name. Distinguish identical names in both selectors.
+  const organizationOptions = organizations.map((org, index) => {
+    const duplicate = [organizations[index - 1], organizations[index + 1]].some((o) => o?.name.trim() === org.name.trim());
+    return <option key={org.id} value={org.id}>{duplicate ? describeRecord(org) : org.name}</option>;
+  });
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <h1 className="text-2xl font-semibold text-gray-900">
-          License Management
-        </h1>
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap justify-between items-center gap-4">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-brand-navy">License Management</h1>
+          <p className="mt-1 text-sm text-gray-600">Search, filter and manage individual keys across organizations and orders.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 xl:[&_button]:px-3 xl:[&_button]:text-[13px]">
           <button
             onClick={() => setCleanupOpen(true)}
             title="Delete keys that were generated but never redeemed"
-            className="flex items-center gap-2 border border-gray-300 text-gray-700 px-4 py-2 rounded-md font-medium text-sm hover:bg-gray-50 transition-colors"
+            className="flex items-center gap-2 border border-gray-300 bg-white text-brand-navy px-4 py-2 rounded-md font-medium text-sm hover:bg-gray-50 transition-colors"
           >
-            <Trash2 size={16} /> Delete Unused Keys
+            Delete unused keys
           </button>
           <button
             onClick={() => setGrantOpen(true)}
             title="Give an existing account a course without sending a key"
-            className="flex items-center gap-2 border border-gray-300 text-gray-700 px-4 py-2 rounded-md font-medium text-sm hover:bg-gray-50 transition-colors"
+            className="flex items-center gap-2 border border-gray-300 bg-white text-brand-navy px-4 py-2 rounded-md font-medium text-sm hover:bg-gray-50 transition-colors"
           >
-            <UserPlus size={16} /> Grant Access
+            Grant access
           </button>
           <button
-            onClick={openBulkModal}
+            onClick={() => setGenerateOpen(true)}
             className="flex items-center gap-2 bg-brand-navy text-white px-4 py-2 rounded-md font-medium text-sm hover:bg-brand-navy-dark transition-colors shadow-sm"
           >
-            <Plus size={16} /> Generate Bulk Keys
+            <Plus size={16} /> Generate bulk keys
           </button>
         </div>
       </div>
 
-      {notice && (
-        <div className="rounded-lg bg-green-50 border border-green-200 text-green-800 px-4 py-2.5 text-sm flex items-start gap-2">
-          <CheckCircle2 size={14} className="shrink-0 mt-0.5" />
-          <span className="flex-1">{notice}</span>
-          <button
-            onClick={() => setNotice(null)}
-            className="text-green-700/60 hover:text-green-900"
-            aria-label="Dismiss"
-          >
-            <X size={14} />
-          </button>
-        </div>
-      )}
-
-      {/* Action feedback banner */}
-      {bannerText && !isModalOpen && (
-        <div
-          className={`rounded-lg px-4 py-3 text-sm flex items-center gap-2 ${
-            bannerOk
-              ? "bg-green-50 text-green-800 border border-green-200"
-              : "bg-red-50 text-red-800 border border-red-200"
-          }`}
-        >
-          {bannerOk ? (
-            <CheckCircle2 size={15} className="shrink-0" />
-          ) : (
-            <AlertCircle size={15} className="shrink-0" />
-          )}
-          {bannerText}
-        </div>
-      )}
+      <Notice results={[notice, fetcher.data]} />
 
       {/* Paid Shopify orders with items that issued no key. Before, these
           existed only in the admin email and the server log. */}
@@ -1493,9 +1770,9 @@ export default function LicenseManagement() {
                 Paid orders with items that issued no key ({attentionOrders.length})
               </p>
               <p className="text-xs text-amber-800 mt-0.5">
-                These line items matched no course: check the variant SKU or the Shopify Product ID in the
-                course builder. Issue the missing keys with Generate Bulk Keys or Grant Access, then mark the
-                order resolved.
+                These products are not linked to a course here: check their SKU in Shopify or the Shopify
+                Product ID in the course builder. Issue the missing keys with Generate Bulk Keys or Grant
+                Access, then mark the order resolved.
               </p>
               <ul className="mt-3 space-y-2">
                 {attentionOrders.map((o) => (
@@ -1508,28 +1785,28 @@ export default function LicenseManagement() {
                         Order {o.orderName ?? `#${o.orderId}`}{" "}
                         <span className="font-normal text-gray-500">
                           · {o.customerEmail || "no email on the order"}
-                          {o.unmappedAt ? ` · ${new Date(o.unmappedAt).toLocaleDateString()}` : ""}
+                          {o.unmappedAt ? ` · ${new Date(o.unmappedAt).toLocaleDateString("en-US", { timeZone: "UTC" })}` : ""}
                         </span>
                       </p>
                       {o.unmappedItems.map((item, i) => (
-                        <p key={i} className="text-gray-600 font-mono break-all mt-0.5">
+                        <p key={i} className="text-gray-600 font-mono [overflow-wrap:anywhere] mt-0.5">
                           {item}
                         </p>
                       ))}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <Link
-                        to={`/licenses?q=${encodeURIComponent(o.orderName ?? o.orderId)}`}
-                        className="text-brand-navy hover:underline"
+                        to={`/licenses?orderId=${encodeURIComponent(o.orderId)}`}
+                        className="py-1 text-brand-navy hover:underline"
                       >
                         Keys for this order
                       </Link>
-                      <fetcher.Form method="post">
+                      <fetcher.Form method="post" onSubmit={(e) => { if (!confirm(resolveQuestion(o.orderName))) e.preventDefault(); }}>
                         <input type="hidden" name="intent" value="resolve_unmapped" />
                         <input type="hidden" name="orderId" value={o.orderId} />
                         <button
                           type="submit"
-                          disabled={isSubmitting}
+                          disabled={busy}
                           className="border border-amber-300 text-amber-900 px-2.5 py-1 rounded-md font-medium hover:bg-amber-100 disabled:opacity-50"
                         >
                           Mark resolved
@@ -1544,65 +1821,57 @@ export default function LicenseManagement() {
         </div>
       )}
 
-      {/* Filter & Table */}
+      <LicenseFilters filters={filters} orders={orders} courses={courses} organizations={organizations} organizationOptions={organizationOptions} />
+
+      {orderSummary && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg bg-brand-navy text-white px-5 py-4">
+          <div className="min-w-0 flex-1 basis-64">
+            <h2 className="font-semibold break-words">Order {orderSummary.name}</h2>
+            <p className="mt-1 text-xs text-white/90">
+              {[
+                orderSummary.processedAt && new Date(orderSummary.processedAt).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }),
+                `${orderSummary.payment?.replace(/_/g, " ") ?? ""} ${orderSummary.manual ? "manual" : "Shopify"} order`
+                  .trim().replace(/^[a-z]/, (letter) => letter.toUpperCase()),
+                orderSummary.dispute,
+                ...orderSummary.courses,
+              ].filter(Boolean).join(" • ")}
+            </p>
+          </div>
+          <dl className="grid grid-cols-4 gap-4 sm:gap-14">
+            {(["issued", "pending", "active", "revoked"] as const).map((status) => (
+              <div key={status} className="flex flex-col-reverse">
+                <dt className="text-xs capitalize">{status}</dt>
+                <dd className="text-2xl font-bold tabular-nums">{orderSummary[status]}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+
       <div className="bg-white shadow-sm border border-gray-200 rounded-lg">
-        <div className="p-4 border-b border-gray-200 flex flex-wrap gap-4 items-center justify-between">
-          {/* One form, so a search keeps the status filter and changing the
-              status keeps the search. Keyed on both so the inputs follow the
-              URL after a client-side navigation such as "Clear". */}
-          <Form method="get" key={`${statusFilter}|${q}`} className="flex flex-wrap items-center gap-2">
-            <div className="relative w-full sm:w-64">
-              <Search size={14} className="absolute left-3 inset-y-0 my-auto text-gray-400" />
-              <input
-                name="q"
-                type="text"
-                defaultValue={q}
-                aria-label="Search licenses"
-                placeholder="Key, email, name or order #…"
-                className="w-full pl-8 pr-3 py-1.5 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-brand-navy focus:border-transparent"
-              />
-            </div>
-            <Filter size={15} className="text-gray-500" />
-            <select
-              name="status"
-              defaultValue={statusFilter}
-              onChange={(e) => e.target.form?.submit()}
-              className="text-sm border-gray-300 rounded-md shadow-sm focus:border-brand-navy focus:ring-brand-navy py-1.5 pl-3 pr-8"
-            >
-              <option value="ALL">All Status</option>
-              <option value="ACTIVE">Active</option>
-              <option value="PENDING">Pending</option>
-              <option value="REVOKED">Revoked</option>
-            </select>
-            <button
-              type="submit"
-              className="bg-brand-navy text-white px-4 py-1.5 rounded-md text-sm font-medium hover:bg-brand-navy-dark transition-colors"
-            >
-              Search
-            </button>
-            {q && (
-              <Link
-                to={statusFilter !== "ALL" ? `/licenses?status=${statusFilter}` : "/licenses"}
-                className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-gray-800"
-              >
-                <X size={12} /> Clear search
-              </Link>
-            )}
-          </Form>
-          <span className="text-xs text-gray-400">
+        <div className="p-4 flex flex-wrap gap-3 items-center">
+          <h2 className="text-lg font-bold text-brand-navy mr-auto">Matching license keys</h2>
+          {q && (
+            <Link to={filterUrl({ q: "" })} className="inline-flex items-center gap-1 text-xs text-gray-600 hover:underline">
+              <X size={12} /> Clear search
+            </Link>
+          )}
+          <span role="status" className="text-xs text-gray-600">
             {totalCount} record{totalCount !== 1 ? "s" : ""}
           </span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-gray-50">
+        {/* "relative" keeps the hidden labels inside from widening the page on a phone. */}
+        <div className="relative mx-3 overflow-x-auto">
+          <table className="min-w-full">
+            <thead className="bg-stone-100">
               <tr>
                 {[
                   "License Key",
                   "Course",
-                  "Customer / User",
+                  "Organization",
                   "Order",
+                  "Assigned Learner",
                   "Status",
                   "Created",
                   "Actions",
@@ -1610,7 +1879,7 @@ export default function LicenseManagement() {
                   <th
                     key={h}
                     scope="col"
-                    className="px-6 py-2.5 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider"
+                    className="px-3 py-2.5 text-left text-xs font-semibold text-gray-600 uppercase first:rounded-l-md last:rounded-r-md"
                   >
                     {h}
                   </th>
@@ -1620,118 +1889,103 @@ export default function LicenseManagement() {
             <tbody className="bg-white divide-y divide-gray-200 text-sm">
               {licenses.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-12 text-center">
-                    <div className="flex flex-col items-center gap-2 text-gray-400">
+                  <td colSpan={8} className="px-6 py-12 text-center">
+                    <div className="flex flex-col items-center gap-2 text-gray-500">
                       <Key size={32} className="opacity-30" />
-                      <p className="font-medium text-gray-500">
-                        {q ? "No licenses match your search" : "No licenses found"}
-                      </p>
-                      <p className="text-xs">
-                        {q
-                          ? `Nothing matches "${q}"` +
-                            (statusFilter !== "ALL"
-                              ? ` among ${statusFilter.toLowerCase()} keys.`
-                              : ".")
-                          : "Generate bulk keys above or connect Shopify to auto-create."}
+                      <p className="font-medium text-gray-600">No licenses found</p>
+                      <p className="text-xs text-gray-500">
+                        {filterUrl() !== "/licenses" ? "Try changing or resetting the filters." : "Generate keys or connect Shopify to get started."}
                       </p>
                     </div>
                   </td>
                 </tr>
               ) : (
-                licenses.map((license: any, idx: number) => (
+                licenses.map((license) => (
                   <tr key={license.id} className="hover:bg-gray-50">
-                    <td className="px-6 py-3 whitespace-nowrap">
+                    <td className="px-3 py-3 whitespace-nowrap">
                       <InlineCopyKey licenseKey={license.key} />
                     </td>
-                    <td className="px-6 py-3 whitespace-nowrap text-gray-700 max-w-[180px] truncate">
+                    <td className="px-3 py-3 text-xs text-gray-700 min-w-32 max-w-52">
                       {license.course?.title ?? (
-                        <span className="text-red-500 text-xs italic">
+                        <span className="text-red-600 text-xs italic">
                           Missing course
                         </span>
                       )}
                     </td>
-                    <td className="px-6 py-3 whitespace-nowrap">
-                      <div className="flex items-center gap-1.5 mb-0.5">
-                        <p className="text-gray-900 text-xs font-medium truncate max-w-[160px]">
-                          {license.user?.name || "—"}
-                        </p>
-                        {license.user?.role && (
-                          <span
-                            className={`inline-flex items-center px-1.5 py-0 rounded text-[10px] font-semibold uppercase shrink-0 ${
-                              roleBadge[license.user.role]?.className ?? "bg-gray-100 text-gray-700"
-                            }`}
-                          >
-                            {roleBadge[license.user.role]?.label ?? license.user.role}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-gray-400 text-xs truncate max-w-[180px]">
-                        {/* A Shopify order without an email keeps the placeholder
-                            even after redeem - show who actually holds the key. */}
-                        {isPlaceholderEmail(license.customerEmail) && license.user?.email
-                          ? license.user.email
-                          : license.customerEmail}
-                      </p>
-                      {license.organization && (
-                        <p className="text-[11px] text-brand-navy truncate max-w-[180px]">
-                          {license.organization.name}
-                          {license.assignedEmail && license.status === "PENDING" ? ` · invited ${license.assignedEmail}` : ""}
-                        </p>
-                      )}
+                    <td className="px-3 py-3 text-xs text-brand-navy min-w-28 max-w-44 break-words">
+                      {license.organization?.name ?? "—"}
                     </td>
                     {/* The Shopify order the key was bought with: its number as
                         staff see it in Shopify; a click lists every key from it. */}
-                    <td className="px-6 py-3 whitespace-nowrap text-xs">
+                    <td className="px-3 py-3 min-w-26 [overflow-wrap:anywhere] text-xs">
                       {license.shopifyOrderId ? (
                         <Link
-                          to={`/licenses?q=${encodeURIComponent(license.shopifyOrderName ?? license.shopifyOrderId)}`}
-                          title={`Shopify order id ${license.shopifyOrderId} - show every key from this order`}
-                          className="text-brand-navy hover:underline"
+                          to={`/licenses?orderId=${encodeURIComponent(license.shopifyOrderId)}`}
+                          title={`${isManualOrderId(license.shopifyOrderId) ? "Manual order" : `Shopify order id ${license.shopifyOrderId}`} - show every key from this order`}
+                          className="-my-2 inline-block py-2 font-semibold text-brand-navy hover:underline"
                         >
                           {license.shopifyOrderName ?? `#${license.shopifyOrderId}`}
                         </Link>
                       ) : (
                         <span className="text-gray-400">—</span>
                       )}
+                      {!isPlaceholderEmail(license.customerEmail) && license.customerEmail !== license.user?.email && (
+                        <p className="mt-1 text-[11px] text-gray-600 whitespace-normal max-w-40">
+                          <span className="sr-only">Customer </span><Email address={license.customerEmail} tight />
+                        </p>
+                      )}
                     </td>
-                    <td className="px-6 py-3 whitespace-nowrap">
+                    <td className="px-3 py-3 min-w-36 max-w-52 text-xs break-words">
+                      {license.user ? (
+                        <>
+                          <div className="flex flex-wrap items-center gap-1.5 mb-0.5 font-medium">
+                            {license.user.name}
+                            <span className={`px-1.5 rounded text-[10px] font-semibold uppercase ${roleBadge[license.user.role]?.className ?? "bg-gray-100 text-gray-700"}`}>
+                              {roleBadge[license.user.role]?.label ?? license.user.role}
+                            </span>
+                          </div>
+                          <p className="text-gray-600"><Email address={license.user.email} /></p>
+                        </>
+                      ) : license.assignedEmail ? (
+                        <p className="text-brand-navy">
+                          {license.status === "PENDING" && <strong>Invited </strong>}
+                          <Email address={license.assignedEmail} />
+                        </p>
+                      ) : "—"}
+                    </td>
+                    <td className="px-3 py-3 whitespace-nowrap">
                       <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium ${statusStyles[license.status] ?? "bg-gray-100 text-gray-800"}`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold capitalize ${statusStyles[license.status] ?? "bg-gray-100 text-gray-800"}`}
                       >
-                        <StatusIcon status={license.status} /> {license.status}
+                        {license.status.toLowerCase()}
                       </span>
                       {license.status === "REVOKED" && (
-                        <p className="text-[11px] text-gray-400 mt-1">
+                        <p className="text-[11px] text-gray-500 mt-1 max-w-28 whitespace-normal">
                           {revokeReasonLabel(license.revokedReason)}
                         </p>
                       )}
                       {/* Redeemed once, free again (Release Seat, or a restore
                           after the holder's account was deleted). */}
                       {license.status === "PENDING" && !license.userId && license.redeemedAt && (
-                        <p className="text-[11px] text-gray-400 mt-1">Released seat</p>
+                        <p className="text-[11px] text-gray-500 mt-1">Released seat</p>
                       )}
                     </td>
-                    <td className="px-6 py-3 whitespace-nowrap text-gray-500 text-xs">
-                      {new Date(license.createdAt).toLocaleDateString()}
+                    <td className="px-3 py-3 whitespace-nowrap text-gray-500 text-xs">
+                      {new Date(license.createdAt).toLocaleDateString("en-US", { timeZone: "UTC" })}
                     </td>
-                    <td className="px-6 py-3 whitespace-nowrap text-right text-sm font-medium">
-                      <div className="relative inline-block text-left group">
-                        <button className="text-gray-400 hover:text-gray-600 p-1.5 rounded hover:bg-gray-100 transition-colors">
-                          <MoreVertical size={15} />
-                        </button>
-                        {/* The ::before strip bridges the gap to the button, so the
-                            pointer can't drop out of the hover on its way in. The
-                            last rows open upwards: the table scrolls sideways, and
-                            that also clips a menu hanging below its bottom edge. */}
-                        <div
-                          className={`hidden group-hover:block absolute right-0 z-50 w-44 origin-top-right bg-white border border-gray-200 divide-y divide-gray-100 rounded-lg shadow-lg before:absolute before:inset-x-0 before:h-2 ${
-                            idx >= 3 && idx >= licenses.length - 3
-                              ? "bottom-full mb-1 before:top-full"
-                              : "mt-1 before:bottom-full"
-                          }`}
-                        >
-                          <div className="py-1">
-                            <ResendEmailButton licenseId={license.id} />
+                    <td className="px-1.5 py-3 whitespace-nowrap text-sm font-medium">
+                      <Menu label={`View / … ${license.key}`} button="View / …" className="px-1.5 py-1 rounded text-xs font-bold text-brand-navy hover:bg-gray-100">
+                        <fieldset disabled={busy} className="divide-y divide-gray-100 text-xs">
+                          <div className="pb-1">
+                            {license.status !== "REVOKED" && (
+                              <fetcher.Form method="post">
+                                <input type="hidden" name="intent" value="resend_email" />
+                                <input type="hidden" name="id" value={license.id} />
+                                <button type="submit" className={menuItem}>
+                                  <Mail size={12} /> {isInvited(license) ? "Resend Invitation" : "Resend Email"}
+                                </button>
+                              </fetcher.Form>
+                            )}
                             <CopyKeyButton licenseKey={license.key} />
                             {license.status === "PENDING" && !license.userId && (
                               <fetcher.Form method="post">
@@ -1740,11 +1994,15 @@ export default function LicenseManagement() {
                                 <input type="hidden" name="newEmail" defaultValue="" />
                                 <button
                                   type="submit"
-                                  className="flex w-full items-center gap-2 px-4 py-2 text-xs text-left text-gray-700 hover:bg-gray-50"
+                                  className={menuItem}
                                   onClick={(e) => {
                                     const next = prompt(
-                                      "Correct email for this key. It gets a new key string (the copy sent to the wrong address stops working) and is emailed to the new address.",
-                                      isPlaceholderEmail(license.customerEmail) ? "" : license.customerEmail,
+                                      isInvited(license)
+                                        ? "Correct email for this invitation. The link already sent stops working and a new invitation goes to the new address."
+                                        : license.organization
+                                          ? `Learner who gets this license of ${license.organization.name}. It is reserved for this address with a new key, and the invitation is emailed.`
+                                          : "Correct email for this key. A new key is emailed to the new address, and the one sent to the wrong address stops working.",
+                                      license.assignedEmail ?? (license.organization || isPlaceholderEmail(license.customerEmail) ? "" : license.customerEmail),
                                     );
                                     if (!next) {
                                       e.preventDefault();
@@ -1767,7 +2025,7 @@ export default function LicenseManagement() {
                                   <input type="hidden" name="id" value={license.id} />
                                   <button
                                     type="submit"
-                                    className="flex w-full items-center gap-2 px-4 py-2 text-xs text-left text-gray-700 hover:bg-gray-50"
+                                    className={menuItem}
                                     onClick={(e) => {
                                       if (
                                         !confirm(
@@ -1783,22 +2041,18 @@ export default function LicenseManagement() {
                                 </fetcher.Form>
                               )}
                               <fetcher.Form method="post">
-                                <input
-                                  type="hidden"
-                                  name="intent"
-                                  value="revoke"
-                                />
-                                <input
-                                  type="hidden"
-                                  name="id"
-                                  value={license.id}
-                                />
+                                <input type="hidden" name="intent" value="revoke" />
+                                <input type="hidden" name="id" value={license.id} />
                                 <button
                                   type="submit"
-                                  className="flex w-full items-center gap-2 px-4 py-2 text-xs text-left text-red-600 hover:bg-red-50"
+                                  className={`${menuItem} text-red-600 hover:bg-red-50`}
                                   onClick={(e) => {
-                                    if (!confirm("Revoke this license?"))
-                                      e.preventDefault();
+                                    const effect = license.user
+                                      ? `${license.user.email} loses access to this course now.`
+                                      : isInvited(license)
+                                        ? `The invitation for ${license.assignedEmail} stops working.`
+                                        : "It can no longer be redeemed.";
+                                    if (!confirm(`Revoke ${license.key}? ${effect}`)) e.preventDefault();
                                   }}
                                 >
                                   <Ban size={12} /> Revoke Access
@@ -1818,14 +2072,16 @@ export default function LicenseManagement() {
                                 )}
                                 <button
                                   type="submit"
-                                  className="flex w-full items-center gap-2 px-4 py-2 text-xs text-left text-green-700 hover:bg-green-50"
+                                  className={`${menuItem} text-green-700 hover:bg-green-50`}
                                   onClick={(e) => {
                                     const ok = isPaymentRevocation(license.revokedReason)
                                       ? confirm("This key was refunded, cancelled or charged back in Shopify - restore access anyway?")
                                       : confirm(
                                           license.userId
                                             ? `Give ${license.user?.email ?? license.customerEmail} access to this course again?`
-                                            : "Restore this key? Nobody holds it, so it becomes unused and can be redeemed again.",
+                                            : license.assignedEmail
+                                              ? `Restore this key? It is reserved for ${license.assignedEmail} again, and the invitation they were sent works.`
+                                              : "Restore this key? Nobody holds it, so it becomes unused and can be redeemed again.",
                                         );
                                     if (!ok) e.preventDefault();
                                   }}
@@ -1835,17 +2091,17 @@ export default function LicenseManagement() {
                               </fetcher.Form>
                             </div>
                           )}
-                          <div className="py-1">
+                          <div className="pt-1">
                             <button
                               type="button"
                               onClick={() => setPendingDelete(license)}
-                              className="flex w-full items-center gap-2 px-4 py-2 text-xs text-left text-red-600 hover:bg-red-50"
+                              className={`${menuItem} text-red-600 hover:bg-red-50`}
                             >
                               <Trash2 size={12} /> Delete Key
                             </button>
                           </div>
-                        </div>
-                      </div>
+                        </fieldset>
+                      </Menu>
                     </td>
                   </tr>
                 ))
@@ -1854,15 +2110,24 @@ export default function LicenseManagement() {
           </table>
         </div>
 
-        {/* Pagination */}
+        <div className="px-4 py-3 border-t border-gray-200 flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs text-gray-600">
+            {totalCount ? `Showing ${(page - 1) * PER_PAGE + 1}–${(page - 1) * PER_PAGE + licenses.length} of ${totalCount} ${statusFilter === "ALL" ? "" : `${statusFilter.toLowerCase()} `}${totalCount === 1 ? "key" : "keys"}${orderId ? " for this order" : ""}.` : "No matching licenses"}
+          </span>
+          {orderId && (
+            <Link to={filterUrl({ orderId: "" })} className="px-3 py-1 text-xs font-medium text-brand-navy rounded-md border border-gray-300 hover:bg-gray-50">
+              Clear order filter
+            </Link>
+          )}
+        </div>
         {totalPages > 1 && (
           <div className="px-6 py-3 border-t border-gray-200 flex items-center justify-between bg-gray-50">
             <span className="text-xs text-gray-500">
               Page {page} of {totalPages}
             </span>
             <div className="flex items-center gap-1">
-              <a
-                href={pageUrl(page - 1)}
+              <Link
+                to={filterUrl({ page: page - 1 })}
                 aria-disabled={page <= 1}
                 className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
                   page <= 1
@@ -1871,9 +2136,9 @@ export default function LicenseManagement() {
                 }`}
               >
                 <ChevronLeft size={13} /> Prev
-              </a>
-              <a
-                href={pageUrl(page + 1)}
+              </Link>
+              <Link
+                to={filterUrl({ page: page + 1 })}
                 aria-disabled={page >= totalPages}
                 className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
                   page >= totalPages
@@ -1882,7 +2147,7 @@ export default function LicenseManagement() {
                 }`}
               >
                 Next <ChevronRight size={13} />
-              </a>
+              </Link>
             </div>
           </div>
         )}
@@ -1895,7 +2160,7 @@ export default function LicenseManagement() {
         <DeleteLicenseDialog
           license={pendingDelete}
           onClose={() => setPendingDelete(null)}
-          onDone={setNotice}
+          onDone={onDone}
         />
       )}
 
@@ -1906,7 +2171,7 @@ export default function LicenseManagement() {
           unusedByCourse={unusedByCourse}
           keptByCourse={keptByCourse}
           onClose={() => setCleanupOpen(false)}
-          onDone={setNotice}
+          onDone={onDone}
         />
       )}
 
@@ -1917,149 +2182,18 @@ export default function LicenseManagement() {
           courses={courses}
           defaultEmail={/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(q) ? q : ""}
           onClose={() => setGrantOpen(false)}
-          onDone={setNotice}
+          onDone={onDone}
         />
       )}
 
-      {/* Bulk Generate Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200">
-              <h3 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-                <Key size={16} className="text-brand-navy" /> Generate Bulk
-                License Keys
-              </h3>
-              <button
-                onClick={() => setIsModalOpen(false)}
-                className="text-gray-400 hover:text-gray-600 p-1 rounded hover:bg-gray-100 transition-colors"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {actionResult && "error" in actionResult && actionResult.error && (
-              <div className="mx-6 mt-4 rounded-lg bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 text-sm flex items-center gap-2">
-                <AlertCircle size={14} /> {actionResult.error}
-              </div>
-            )}
-
-            <fetcher.Form method="post" className="p-6 space-y-4">
-              <input type="hidden" name="intent" value="generate_bulk" />
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                  Course <span className="text-red-500">*</span>
-                </label>
-                {courses.length === 0 ? (
-                  <div className="rounded-lg bg-amber-50 border border-amber-200 text-amber-700 px-4 py-3 text-sm">
-                    No courses exist yet. Please{" "}
-                    <a href="/courses" className="underline font-medium">
-                      add a course
-                    </a>{" "}
-                    before generating license keys.
-                  </div>
-                ) : (
-                  <select
-                    name="courseId"
-                    required
-                    defaultValue=""
-                    className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 pl-3 pr-8 text-sm"
-                  >
-                    <option value="" disabled>
-                      Select a course…
-                    </option>
-                    {courses.map((c: any) => (
-                      <option key={c.id} value={c.id}>
-                        {c.title}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                  Customer Email{" "}
-                  <span className="text-gray-400 font-normal">(optional)</span>
-                </label>
-                <input
-                  type="email"
-                  name="customerEmail"
-                  placeholder="customer@example.com"
-                  className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 px-3 text-sm"
-                />
-                <p className="text-xs text-gray-400 mt-1">
-                  Leave blank for unassigned bulk keys.
-                </p>
-              </div>
-
-              {organizations.length > 0 && (
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                    Organization <span className="text-gray-400 font-normal">(optional)</span>
-                  </label>
-                  <select
-                    name="organizationId"
-                    defaultValue=""
-                    className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 pl-3 pr-8 text-sm"
-                  >
-                    <option value="">None</option>
-                    {organizations.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        {o.name}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="text-xs text-gray-400 mt-1">Adds the keys to that organization's seats, for its managers to assign.</p>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                  Number of Keys <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="number"
-                  name="count"
-                  defaultValue={10}
-                  min={1}
-                  max={200}
-                  required
-                  className="w-full border border-gray-300 rounded-lg shadow-sm focus:border-brand-navy focus:ring-brand-navy py-2 px-3 text-sm"
-                />
-                <p className="text-xs text-gray-400 mt-1">
-                  Min 1, max 200 keys per batch.
-                </p>
-              </div>
-
-              <div className="pt-2 flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting || courses.length === 0}
-                  className="px-4 py-2 text-sm font-medium text-white bg-brand-navy rounded-lg hover:bg-brand-navy-dark transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isSubmitting ? "Generating…" : "Generate Keys"}
-                </button>
-              </div>
-            </fetcher.Form>
-          </div>
-        </div>
-      )}
-
-      {/* Auto-close modal on success */}
-      {modalSuccess && isModalOpen && (
-        <span
-          ref={(el) => {
-            if (el) setTimeout(() => setIsModalOpen(false), 300);
-          }}
+      {generateOpen && (
+        <GenerateDialog
+          courses={courses}
+          organizationOptions={organizationOptions}
+          // On one organization's keys, the new ones are meant for it.
+          organizationId={organizations.some((o) => o.id === organizationId) ? organizationId : ""}
+          onClose={() => setGenerateOpen(false)}
+          onDone={onDone}
         />
       )}
     </div>

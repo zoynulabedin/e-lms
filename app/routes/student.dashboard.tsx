@@ -92,6 +92,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
     return bTime - aTime;
   });
 
+  // An organization manager also gets a way to their licenses from here. One
+  // who isn't learning anything themselves belongs in the organization portal.
+  const managed = await prisma.user.findUnique({
+    where: { id: user.id },
+    select: { organization: { select: { name: true } } },
+  });
+  if (managed?.organization && myCourses.length === 0) return redirect("/org");
+
   const hasCertificates = myCourses.some((c) => c.hasCertificate);
 
   // "Pick up where you left off": the first unfinished course, and inside it
@@ -179,12 +187,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
       ? curated.map((v) => toVideo({ id: v.videoId, title: v.title }))
       : await getLatestVideos(3);
 
-  // An organization manager also gets a way to their seats from here.
-  const managed = await prisma.user.findUnique({
-    where: { id: user.id },
-    select: { organization: { select: { name: true } } },
-  });
-
   return {
     user,
     managedOrg: managed?.organization?.name ?? null,
@@ -266,9 +268,9 @@ export default function StudentDashboard() {
               >
                 <span className="text-brand-navy">
                   <span className="block text-[11px] font-bold tracking-[0.18em] text-brand-mustard uppercase">Organization</span>
-                  You manage the course seats for <strong>{managedOrg}</strong>.
+                  You manage the course licenses for <strong>{managedOrg}</strong>.
                 </span>
-                <span className="shrink-0 text-sm font-semibold text-brand-navy">Manage seats &rarr;</span>
+                <span className="shrink-0 text-sm font-semibold text-brand-navy">Manage licenses &rarr;</span>
               </Link>
             )}
 

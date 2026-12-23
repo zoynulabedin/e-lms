@@ -5,7 +5,8 @@ import {
   useLoaderData,
   useActionData,
 } from "react-router";
-import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
+import type { LoaderFunctionArgs, ActionFunctionArgs, MetaFunction } from "react-router";
+import { isManualOrderId } from "../utils/manual-order";
 import { prisma } from "../utils/db.server";
 import {
   getSessionUser,
@@ -76,6 +77,8 @@ function maskEmail(email: string): string {
   const [local, domain] = email.split("@");
   return `${local.slice(0, 1)}***@${domain ?? ""}`;
 }
+
+export const meta: MetaFunction = () => [{ title: "Redeem your license" }];
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
@@ -320,7 +323,7 @@ export async function action({ request }: ActionFunctionArgs) {
   // order: when the order had none it stays the placeholder, so a later
   // Release Seat / "Resend Email" never treats this learner as the buyer.
   const redeemedEmail =
-    !license.shopifyOrderId && isPlaceholderEmail(license.customerEmail) ? userEmail || null : null;
+    (!license.shopifyOrderId || isManualOrderId(license.shopifyOrderId)) && isPlaceholderEmail(license.customerEmail) ? userEmail || null : null;
   const outcome = await prisma.$transaction(async (tx) => {
     // Already holds the course (e.g. a 3-seat buyer clicking the second email
     // link while signed in): leave this key PENDING so the seat isn't lost.
@@ -349,6 +352,7 @@ export async function action({ request }: ActionFunctionArgs) {
           error: `You're already enrolled in ${license.course.title}. Your course is available in your learning dashboard.`,
           courseId: license.courseId,
           alreadyHave: true,
+          invitation: !!invitedTo,
         }
       : { error: "This license key has already been redeemed." };
 
@@ -417,7 +421,11 @@ export default function Redeem() {
           >
             Go to My Dashboard
           </Link>
-          <p className="mt-3 text-xs text-slate-600">This key was not used - you can give it to someone else.</p>
+          <p className="mt-3 text-xs text-slate-600">
+            {actionData && "invitation" in actionData && actionData.invitation
+              ? "This invitation was not used. Let your organization know, so that it can give the license to someone else."
+              : "This key was not used - you can give it to someone else."}
+          </p>
         </div>
       )}
       {actionData?.error && !ownedCourseId && (

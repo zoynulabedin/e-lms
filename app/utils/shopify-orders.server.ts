@@ -16,6 +16,7 @@ import {
   type RevokeReason,
 } from "./license";
 import { revokedFields, lockUserAndFindActiveLicense, ensureEnrollment } from "./license.server";
+import { orderLines } from "./org-inventory";
 import { shopifyProductIdVariants } from "./shopify-product";
 
 /**
@@ -81,7 +82,15 @@ type MintResult = {
   unlocked: NewKey[];
   duplicates: NewKey[];
   org: { id: string; name: string } | null;
-  manager: { userId: string; setPasswordToken: string | null } | null;
+  manager: Manager | null;
+  /** Another record with this organization's name, not linked to Shopify. */
+  sameName: string | null;
+};
+
+type Manager = {
+  setPasswordToken: string | null;
+  /** The buyer's account manages this other organization, and not the order's. */
+  managesOther: string | null;
 };
 
 const nothingMinted = (outcome: MintResult["outcome"]): MintResult => ({
@@ -91,6 +100,7 @@ const nothingMinted = (outcome: MintResult["outcome"]): MintResult => ({
   duplicates: [],
   org: null,
   manager: null,
+  sameName: null,
 });
 
 export async function processOrderPaid(order: any, source: Source = "webhook"): Promise<Outcome> {
@@ -179,6 +189,7 @@ export async function processOrderPaid(order: any, source: Source = "webhook"): 
     const details: OrderDetails = {
       orderName,
       buyerEmail,
+      placedAt: orderDateOf(order),
       unmapped,
       financialStatus: typeof financial === "string" ? financial : null,
       totalPrice: order?.total_price != null ? String(order.total_price) : null,
@@ -193,8 +204,7 @@ export async function processOrderPaid(order: any, source: Source = "webhook"): 
       if (unmapped.length || source === "resync") {
         await prisma.$transaction(
           async (tx) => {
-            const { cancelledAt } = await lockOrder(tx, orderId);
-            await recordOrderDetails(tx, orderId, !!cancelledAt, details, null);
+            await recordOrderDetails(tx, orderId, await lockOrder(tx, orderId), details, null);
           },
           { timeout: 15000 },
         );
@@ -222,13 +232,13 @@ export async function processOrderPaid(order: any, source: Source = "webhook"): 
         // Shopify cancellations are final, and Shopify doesn't guarantee
         // delivery order: an orders/paid processed after the cancel must mint
         // nothing, even when no key existed yet for the cancel to revoke.
-        const { cancelledAt, organizationId: knownOrgId } = await lockOrder(tx, orderId);
+        const known = await lockOrder(tx, orderId);
         const org =
-          isOrgOrder && !cancelledAt
-            ? await findOrCreateOrganization(tx, order, company, buyerEmail, knownOrgId)
+          isOrgOrder && !known.cancelledAt
+            ? await findOrCreateOrganization(tx, order, company, buyerEmail, known.organizationId)
             : null;
-        await recordOrderDetails(tx, orderId, !!cancelledAt, details, org?.id ?? null);
-        if (cancelledAt) return nothingMinted("cancelled");
+        await recordOrderDetails(tx, orderId, known, details, org?.id ?? null);
+        if (known.cancelledAt) return nothingMinted("cancelled");
 
         const existing = await tx.license.findMany({
           where: { shopifyOrderId: orderId },
@@ -318,8 +328,16 @@ export async function processOrderPaid(order: any, source: Source = "webhook"): 
           }
         }
 
-        // The buyer manages the seat pool: link (or create) their account.
-        const manager = org && buyerEmail ? await ensureOrgManager(tx, org.id, buyerEmail, order, company) : null;
+        // The buyer manages the seat pool: link (or create) their account. Only
+        // with new seats, so that a repeated delivery or a re-sync does not
+        // bring back a manager who was removed.
+        const manager = org && buyerEmail && created.length
+          ? await ensureOrgManager(tx, org.id, buyerEmail, order, company)
+          : null;
+        const sameName = org && await tx.organization.findFirst({
+          where: { id: { not: org.id }, shopifyCustomerId: null, name: { equals: org.name, mode: "insensitive" } },
+          select: { name: true },
+        });
 
         return {
           outcome: created.length ? "minted" : "duplicate",
@@ -328,12 +346,13 @@ export async function processOrderPaid(order: any, source: Source = "webhook"): 
           duplicates,
           org,
           manager,
+          sameName: sameName?.name ?? null,
         };
       },
       { timeout: 20000 },
     );
 
-    const { outcome, created, unlocked, duplicates, org, manager } = result;
+    const { outcome, created, unlocked, duplicates, org, manager, sameName } = result;
     if (outcome === "cancelled") {
       console.warn(`[shopify] Order ${orderId} was already cancelled - late orders/paid ignored`);
       return ok({ ignored: "order was cancelled" });
@@ -354,7 +373,15 @@ export async function processOrderPaid(order: any, source: Source = "webhook"): 
           "the new key was left unused and the buyer was told. Refund it in Shopify if they ask.",
       );
     }
-    if (org) notes.push(`Seats were added to the organization "${org.name}".`);
+    if (org) {
+      notes.push(`The licenses belong to the organization "${org.name}".`);
+      const merge = "If it is the same organization, merge the two records: Organizations > Manage > Link / Merge Organization.";
+      if (manager?.managesOther) {
+        notes.push(`${buyerEmail} already manages "${manager.managesOther}" and does not see these licenses there. ${merge}`);
+      } else if (sameName) {
+        notes.push(`There is another record named "${sameName}" that is not linked to Shopify. ${merge}`);
+      }
+    }
 
     const emails: Array<Promise<EmailResult>> = [];
     if (created.length && buyerEmail) {
@@ -366,6 +393,7 @@ export async function processOrderPaid(order: any, source: Source = "webhook"): 
             seats: countByCourse(created),
             keys: created.map(({ key, courseTitle }) => ({ key, courseTitle })),
             setPasswordToken: manager?.setPasswordToken ?? null,
+            managesOther: manager?.managesOther ?? null,
           }),
         );
       } else {
@@ -442,7 +470,8 @@ export async function processRefund(refund: any): Promise<Outcome> {
         async (tx) => {
           // Claimed first: a re-delivered refund fails this primary key (P2002)
           // and rolls back before it can revoke a second batch of keys.
-          await tx.shopifyRefund.create({ data: { refundId, orderId, lineItems } });
+          const amount = refundedAmount(refund);
+          await tx.shopifyRefund.create({ data: { refundId, orderId, lineItems, amount } });
           await lockOrder(tx, orderId);
           await lockOrderKeys(tx, orderId);
 
@@ -455,7 +484,7 @@ export async function processRefund(refund: any): Promise<Outcome> {
             const lineItemId = refundLineItemId(rli);
             let candidates: KeyRow[] = lineItemId
               ? await tx.license.findMany({
-                  where: { shopifyOrderId: orderId, shopifyLineItemId: lineItemId, status: { not: "REVOKED" } },
+                  where: { shopifyOrderId: orderId, shopifyLineItemId: lineItemId, ...NOT_YET_TAKEN_BACK },
                   select: KEY_SELECT,
                   orderBy: { createdAt: "asc" },
                 })
@@ -475,7 +504,7 @@ export async function processRefund(refund: any): Promise<Outcome> {
                       shopifyOrderId: orderId,
                       courseId: { in: match.courses.map((c) => c.id) },
                       shopifyLineItemId: null,
-                      status: { not: "REVOKED" },
+                      ...NOT_YET_TAKEN_BACK,
                     },
                     select: KEY_SELECT,
                     orderBy: { createdAt: "asc" },
@@ -497,6 +526,8 @@ export async function processRefund(refund: any): Promise<Outcome> {
               missed.push(`${qty - shortest} x ${rli?.line_item?.title ?? `line item ${lineItemId || "?"}`}`);
             }
           }
+
+          if (returned.length || amount > 0) await recordRefundState(tx, orderId);
           return { revoked, missed };
         },
         { timeout: 15000 },
@@ -547,6 +578,7 @@ export async function processOrderCancelled(order: any): Promise<Outcome> {
     return ok({ ignored: "order is not cancelled" });
   }
   const orderName = orderNameOf(order);
+  const placedAt = orderDateOf(order);
 
   try {
     const result = await prisma.$transaction(
@@ -562,6 +594,7 @@ export async function processOrderCancelled(order: any): Promise<Outcome> {
           data: {
             cancelledAt: new Date(),
             ...(orderName ? { orderName } : {}),
+            ...(placedAt ? { processedAt: placedAt } : {}),
             ...(typeof order?.financial_status === "string" ? { financialStatus: order.financial_status } : {}),
             unmappedItems: Prisma.DbNull,
             unmappedAt: null,
@@ -569,7 +602,7 @@ export async function processOrderCancelled(order: any): Promise<Outcome> {
         });
         const keys = await lockOrderKeys(tx, orderId);
         const live = await tx.license.findMany({
-          where: { shopifyOrderId: orderId, status: { not: "REVOKED" } },
+          where: { shopifyOrderId: orderId, ...NOT_YET_TAKEN_BACK },
           select: KEY_SELECT,
         });
         return { revoked: await revokeKeys(tx, live, REVOKE_REASON.CANCELLED), hadKeys: keys.length > 0 };
@@ -709,7 +742,14 @@ export async function resyncOrder(order: any): Promise<{ summary: string; failed
     }
   }
   await prisma.shopifyOrder
-    .updateMany({ where: { orderId: String(order?.id ?? "") }, data: { lastSyncedAt: new Date() } })
+    .updateMany({
+      where: { orderId: String(order?.id ?? "") },
+      data: {
+        lastSyncedAt: new Date(),
+        // Shopify's own word, over what the refunds above were taken to mean.
+        ...(typeof order?.financial_status === "string" ? { financialStatus: order.financial_status } : {}),
+      },
+    })
     .catch(() => {});
   return { summary: parts.join("; "), failed };
 }
@@ -736,9 +776,19 @@ const KEY_SELECT = {
   status: true,
   courseId: true,
   redeemedAt: true,
+  assignedEmail: true,
   course: { select: { title: true } },
   user: { select: { email: true } },
 } satisfies Prisma.LicenseSelect;
+
+/**
+ * The keys a refund or cancellation can still take back. An open chargeback
+ * only suspends a key: left at that, winning it would give back a seat that was
+ * refunded or cancelled in the meantime.
+ */
+const NOT_YET_TAKEN_BACK = {
+  OR: [{ status: { not: "REVOKED" } }, { revokedReason: REVOKE_REASON.DISPUTE }],
+} satisfies Prisma.LicenseWhereInput;
 
 type KeyRow = Prisma.LicenseGetPayload<{ select: typeof KEY_SELECT }>;
 type RevokedKey = { key: string; courseTitle: string; wasActive: boolean; holderEmail: string | null };
@@ -755,6 +805,7 @@ type LineSummary = {
 type OrderDetails = {
   orderName: string | null;
   buyerEmail: string;
+  placedAt: Date | null;
   unmapped: string[];
   financialStatus: string | null;
   totalPrice: string | null;
@@ -766,16 +817,55 @@ type OrderDetails = {
 /**
  * Serialises everything that touches one order (duplicate orders/paid, a refund
  * racing a mint, two refunds, a cancel, a dispute): the ShopifyOrder row is
- * created if needed, then held locked until the transaction ends.
+ * created if needed, then held locked until the transaction ends. Its date is
+ * the order's own once that is known; the column's default would be in the
+ * database's time zone.
  */
-async function lockOrder(tx: Tx, orderId: string): Promise<{ cancelledAt: Date | null; organizationId: string | null }> {
+async function lockOrder(tx: Tx, orderId: string): Promise<LockedOrder> {
   await tx.$executeRaw`
-    INSERT INTO "ShopifyOrder" ("orderId") VALUES (${orderId}) ON CONFLICT ("orderId") DO NOTHING
+    INSERT INTO "ShopifyOrder" ("orderId", "processedAt") VALUES (${orderId}, now() AT TIME ZONE 'utc') ON CONFLICT ("orderId") DO NOTHING
   `;
-  const rows = await tx.$queryRaw<Array<{ cancelledAt: Date | null; organizationId: string | null }>>`
-    SELECT "cancelledAt", "organizationId" FROM "ShopifyOrder" WHERE "orderId" = ${orderId} FOR UPDATE
+  const rows = await tx.$queryRaw<LockedOrder[]>`
+    SELECT "cancelledAt", "organizationId", "financialStatus", "totalPrice" FROM "ShopifyOrder" WHERE "orderId" = ${orderId} FOR UPDATE
   `;
-  return { cancelledAt: rows[0]?.cancelledAt ?? null, organizationId: rows[0]?.organizationId ?? null };
+  return rows[0] ?? { cancelledAt: null, organizationId: null, financialStatus: null, totalPrice: null };
+}
+
+type LockedOrder = {
+  cancelledAt: Date | null;
+  organizationId: string | null;
+  financialStatus: string | null;
+  totalPrice: string | null;
+};
+
+/**
+ * The payment state after a refund. The webhook leaves it out, so it is worked
+ * out: "refunded" once all the money, or every unit of every line, is back.
+ * Revoked keys don't count: a manager or a chargeback can revoke them as well.
+ */
+async function recordRefundState(tx: Tx, orderId: string): Promise<void> {
+  const order = await tx.shopifyOrder.findUnique({
+    where: { orderId },
+    select: { financialStatus: true, totalPrice: true, lineItems: true },
+  });
+  if (order?.financialStatus === "refunded") return;
+  const refunds = await tx.shopifyRefund.findMany({
+    where: { orderId },
+    select: { refundId: true, lineItems: true, amount: true },
+  });
+  const keys = await tx.license.findMany({ where: { shopifyOrderId: orderId }, select: { revokedReason: true } });
+  const total = Number(order?.totalPrice);
+  const allMoney = total > 0 && refunds.reduce((sum, r) => sum + (r.amount ?? 0), 0) + 0.01 >= total;
+  const returned = refundedByLineItem([], refunds);
+  const lines = orderLines(order?.lineItems);
+  const everything = lines.length
+    ? lines.every((l) => (returned.get(l.id) ?? 0) >= l.quantity)
+    : // An order from before its lines were kept.
+      keys.length > 0 && keys.every((k) => k.revokedReason === REVOKE_REASON.REFUND);
+  await tx.shopifyOrder.update({
+    where: { orderId },
+    data: { financialStatus: allMoney || everything ? "refunded" : "partially_refunded" },
+  });
 }
 
 /**
@@ -786,17 +876,20 @@ async function lockOrder(tx: Tx, orderId: string): Promise<{ cancelledAt: Date |
 async function recordOrderDetails(
   tx: Tx,
   orderId: string,
-  cancelled: boolean,
+  known: LockedOrder,
   d: OrderDetails,
   organizationId: string | null,
 ): Promise<void> {
-  const flag = d.unmapped.length > 0 && !cancelled;
+  const flag = d.unmapped.length > 0 && !known.cancelledAt;
+  // A delivered "paid" can be older than a refund that was recorded before it.
+  const refundedSince = !d.synced && d.financialStatus === "paid" && /^(partially_)?refunded$/.test(known.financialStatus ?? "");
   await tx.shopifyOrder.update({
     where: { orderId },
     data: {
       ...(d.orderName ? { orderName: d.orderName } : {}),
       ...(d.buyerEmail ? { customerEmail: d.buyerEmail } : {}),
-      ...(d.financialStatus ? { financialStatus: d.financialStatus } : {}),
+      ...(d.placedAt ? { processedAt: d.placedAt } : {}),
+      ...(d.financialStatus && !refundedSince ? { financialStatus: d.financialStatus } : {}),
       ...(d.totalPrice ? { totalPrice: d.totalPrice } : {}),
       ...(d.currency ? { currency: d.currency } : {}),
       ...(d.lineItems.length ? { lineItems: d.lineItems } : {}),
@@ -806,10 +899,13 @@ async function recordOrderDetails(
       unmappedAt: flag ? new Date() : null,
     },
   });
+  // The refund may have come before the lines it can now be compared with.
+  if (refundedSince) await recordRefundState(tx, orderId);
 }
 
 /** Order details only (no keys), for a re-synced order that is not paid. */
 async function recordSnapshot(orderId: string, order: any, orderName: string | null, buyerEmail: string) {
+  const placedAt = orderDateOf(order);
   await prisma.$transaction(async (tx) => {
     await lockOrder(tx, orderId);
     await tx.shopifyOrder.update({
@@ -817,6 +913,7 @@ async function recordSnapshot(orderId: string, order: any, orderName: string | n
       data: {
         ...(orderName ? { orderName } : {}),
         ...(buyerEmail ? { customerEmail: buyerEmail } : {}),
+        ...(placedAt ? { processedAt: placedAt } : {}),
         ...(typeof order?.financial_status === "string" ? { financialStatus: order.financial_status } : {}),
         ...(order?.total_price != null ? { totalPrice: String(order.total_price) } : {}),
         ...(typeof order?.currency === "string" ? { currency: order.currency } : {}),
@@ -845,13 +942,13 @@ async function revokeKeys(tx: Tx, keys: KeyRow[], reason: RevokeReason): Promise
   if (keys.length === 0) return [];
   // userId is kept: who held the key matters, and REVOKED already removes access.
   await tx.license.updateMany({
-    where: { id: { in: keys.map((k) => k.id) }, status: { not: "REVOKED" } },
+    where: { id: { in: keys.map((k) => k.id) }, ...NOT_YET_TAKEN_BACK },
     data: revokedFields(reason),
   });
   return keys.map((k) => ({
     key: k.key,
     courseTitle: k.course.title,
-    wasActive: k.status === "ACTIVE",
+    wasActive: !!k.user,
     holderEmail: k.user?.email ?? null,
   }));
 }
@@ -920,7 +1017,10 @@ async function findOrCreateOrganization(
     });
   }
   const byName = await tx.organization.findFirst({
-    where: { name, contactEmail: buyerEmail || null },
+    where: {
+      name,
+      OR: [{ contactEmail: buyerEmail || null }, ...(buyerEmail ? [{ additionalContacts: { has: buyerEmail } }] : [])],
+    },
     select: { id: true, name: true },
   });
   return byName ?? tx.organization.create({ data: { name, contactEmail: buyerEmail || null }, select: { id: true, name: true } });
@@ -928,9 +1028,10 @@ async function findOrCreateOrganization(
 
 /**
  * The buyer of an organization order manages its seats. An existing account is
- * linked (unless it already manages another organization); otherwise an
- * account is created with no usable password and a 7-day "set your password"
- * link that goes out in the seats email.
+ * linked, unless it already manages another organization: that is left to the
+ * admin, who can merge the two records. Otherwise an account is created with no
+ * usable password. An account nobody has signed in to yet gets a 7-day "set
+ * your password" link in the seats email.
  */
 async function ensureOrgManager(
   tx: Tx,
@@ -938,17 +1039,21 @@ async function ensureOrgManager(
   email: string,
   order: any,
   company: string | null,
-): Promise<{ userId: string; setPasswordToken: string | null }> {
-  const existing = await tx.user.findUnique({ where: { email }, select: { id: true, organizationId: true } });
-  if (existing) {
-    if (!existing.organizationId) {
-      await tx.user.update({ where: { id: existing.id }, data: { organizationId } });
-    }
-    return { userId: existing.id, setPasswordToken: null };
+): Promise<Manager> {
+  const existing = await tx.user.findUnique({
+    where: { email },
+    select: { id: true, organization: { select: { id: true, name: true } }, _count: { select: { sessions: true } } },
+  });
+  if (existing && !existing.organization) {
+    await tx.user.update({ where: { id: existing.id }, data: { organizationId } });
   }
+  const managesOther = existing?.organization && existing.organization.id !== organizationId ? existing.organization.name : null;
+  // Somebody has signed in to this account, so there is a password.
+  if (existing?._count.sessions) return { setPasswordToken: null, managesOther };
+
   const name =
     [order?.customer?.first_name, order?.customer?.last_name].filter(Boolean).join(" ").trim() || company || email;
-  const user = await tx.user.create({
+  const { id: userId } = existing ?? await tx.user.create({
     data: {
       email,
       name,
@@ -961,9 +1066,9 @@ async function ensureOrgManager(
   });
   const token = crypto.randomBytes(32).toString("hex");
   await tx.passwordReset.create({
-    data: { userId: user.id, token: hashToken(token), expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) },
+    data: { userId, token: hashToken(token), expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) },
   });
-  return { userId: user.id, setPasswordToken: token };
+  return { setPasswordToken: token, managesOther };
 }
 
 /**
@@ -991,6 +1096,12 @@ function joinNotes(notes: string[]): string | undefined {
 /** "#1001": the number staff and customers see (order.id is Shopify's internal id). */
 export function orderNameOf(order: any): string | null {
   return typeof order?.name === "string" && order.name.trim() ? order.name.trim().slice(0, 64) : null;
+}
+
+/** The date Shopify shows on the order: a late delivery or a re-sync can come weeks after it. */
+function orderDateOf(order: any): Date | null {
+  const date = new Date(order?.processed_at ?? order?.created_at ?? NaN);
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 /** The company on the order (B2B company, billing/shipping address or customer address), if any. */
@@ -1055,6 +1166,13 @@ function isPartialAmountRefund(refund: any, returned: any[]): boolean {
       a?.kind === "refund_discrepancy" &&
       Math.abs(Number(a?.amount_set?.shop_money?.amount ?? a?.amount) || 0) >= 0.005,
   );
+}
+
+/** The money a refund returned, or is returning. */
+function refundedAmount(refund: any): number {
+  return asArray(refund?.transactions)
+    .filter((t) => t?.kind === "refund" && (t?.status === "success" || t?.status === "pending"))
+    .reduce((sum, t) => sum + (Number(t?.amount) || 0), 0);
 }
 
 /**
@@ -1130,12 +1248,13 @@ function seatsMissing(
   return Math.max(0, target - have);
 }
 
-/** Which keys a refund takes back first: unredeemed ones, then the most recently redeemed (the least used). */
-function refundOrder<T extends { status: string; redeemedAt: Date | null }>(keys: T[]): T[] {
-  const redeemedMs = (k: T) => (k.redeemedAt ? new Date(k.redeemedAt).getTime() : 0);
-  return [...keys].sort((a, b) => {
-    const pa = a.status === "PENDING" ? 0 : 1;
-    const pb = b.status === "PENDING" ? 0 : 1;
-    return pa !== pb ? pa - pb : redeemedMs(b) - redeemedMs(a);
-  });
+/**
+ * Which keys a refund takes back first: unassigned ones, then those reserved
+ * for an invited learner, then the most recently redeemed (the least used).
+ * Goes by the holder, not the status: a chargeback suspends all three alike.
+ */
+function refundOrder(keys: KeyRow[]): KeyRow[] {
+  const redeemedMs = (k: KeyRow) => (k.redeemedAt ? new Date(k.redeemedAt).getTime() : 0);
+  const rank = (k: KeyRow) => (k.user ? 2 : k.assignedEmail ? 1 : 0);
+  return [...keys].sort((a, b) => rank(a) - rank(b) || redeemedMs(b) - redeemedMs(a));
 }

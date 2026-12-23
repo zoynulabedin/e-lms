@@ -1,6 +1,6 @@
 import { redirect, data } from "react-router";
 import { Form, Link, useActionData, useLoaderData } from "react-router";
-import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
+import type { LoaderFunctionArgs, ActionFunctionArgs, MetaFunction } from "react-router";
 import { prisma } from "../utils/db.server";
 import { verifyPassword, getSessionUser, DUMMY_HASH } from "../utils/auth.server";
 import {
@@ -27,6 +27,8 @@ import {
   NAVY,
   PAGE_BG,
 } from "../components/AuthShell";
+
+export const meta: MetaFunction = () => [{ title: "Sign in" }];
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);

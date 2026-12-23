@@ -7,7 +7,7 @@ import { readAnswers } from "../utils/feedback";
 
 /** Admin: what learners sent from the courses' feedback slides. */
 
-export const meta: MetaFunction = () => [{ title: "Learner Feedback" }];
+export const meta: MetaFunction = () => [{ title: "Learner Feedback · Instructional Graphics" }];
 
 const PAGE_SIZE = 50;
 
@@ -93,8 +93,8 @@ export default function FeedbackPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-900">Learner Feedback</h1>
-          <p className="mt-1 text-sm text-gray-500">What learners sent from the feedback slides in your courses</p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-brand-navy">Learner Feedback</h1>
+          <p className="mt-1 text-sm text-gray-600">What learners sent from the feedback slides in your courses</p>
         </div>
         {total > 0 && (
           <a

@@ -135,7 +135,8 @@ function ImageUpload({
           <button
             type="button"
             onClick={() => setUrl("")}
-            className="absolute top-1.5 right-1.5 bg-white rounded-full p-1 shadow opacity-0 group-hover:opacity-100 transition-opacity"
+            aria-label="Remove image"
+            className="absolute top-1.5 right-1.5 bg-white rounded-full p-1 shadow opacity-0 group-hover:opacity-100 focus:opacity-100 pointer-coarse:opacity-100 transition-opacity"
           >
             <X size={12} className="text-gray-600" />
           </button>
@@ -152,7 +153,7 @@ function ImageUpload({
           ) : (
             <Image size={22} className="text-gray-300 mb-1" />
           )}
-          <p className="text-xs text-gray-400">{uploading ? "Uploading…" : label}</p>
+          <p className="text-xs text-gray-500">{uploading ? "Uploading…" : label}</p>
         </button>
       )}
       {!url && (
@@ -163,12 +164,12 @@ function ImageUpload({
           className="w-full flex items-center justify-center gap-1.5 border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-60"
         >
           <Image size={13} /> Choose file{" "}
-          <span className="text-gray-400">(max {formatLimit(MAX_IMAGE_BYTES)})</span>
+          <span className="text-gray-500">(max {formatLimit(MAX_IMAGE_BYTES)})</span>
         </button>
       )}
       <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif" className="hidden" onChange={handleFile} />
-      {error && <p className="text-xs text-red-500">{error}</p>}
-      <p className="text-[11px] text-gray-400">JPEG, PNG, GIF, WebP — max {formatLimit(MAX_IMAGE_BYTES)}</p>
+      {error && <p className="text-xs text-red-600">{error}</p>}
+      <p className="text-[11px] text-gray-500">JPEG, PNG, GIF, WebP — max {formatLimit(MAX_IMAGE_BYTES)}</p>
     </div>
   );
 }
@@ -295,6 +296,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     course: {
       ...course,
       ...(extras ?? {}),
+      iconSet,
       modules: course.modules.map((m) => ({
         ...m,
         quizzes: quizzesByModule.get(m.id) ?? [],
@@ -596,20 +598,20 @@ export async function action({ request, params }: ActionFunctionArgs) {
     // must not wipe each other. Out-of-range values are rejected, and a valid
     // 0 is no longer swallowed by `|| default`.
     const invalid: string[] = [];
-    const intField = (name: string, def: number, min: number, max: number): number | null => {
+    const intField = (name: string, label: string, def: number, min: number, max: number): number | null => {
       if (!formData.has(name)) return isCreate ? def : null;
       const raw = String(formData.get(name) ?? "").trim();
       if (raw === "") return isCreate ? def : null;
       const n = Number(raw);
-      if (!Number.isInteger(n) || n < min || n > max) { invalid.push(`${name} must be ${min}–${max}`); return null; }
+      if (!Number.isInteger(n) || n < min || n > max) { invalid.push(`${label} must be a whole number from ${min} to ${max}.`); return null; }
       return n;
     };
     const boolField = (name: string): boolean | null =>
       formData.has(name) ? formData.get(name) === "true" : isCreate ? false : null;
-    const enumField = (name: string, allowed: readonly string[], def: string): string | null => {
+    const enumField = (name: string, label: string, allowed: readonly string[], def: string): string | null => {
       if (!formData.has(name)) return isCreate ? def : null;
       const v = String(formData.get(name));
-      if (!allowed.includes(v)) { invalid.push(`${name} is invalid`); return null; }
+      if (!allowed.includes(v)) { invalid.push(`${label} is invalid.`); return null; }
       return v;
     };
 
@@ -619,21 +621,21 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const summary = formData.has("summary")
       ? (String(formData.get("summary")).trim() || null)
       : null; // absent on update → keep (COALESCE); absent on create → NULL
-    const timeLimit = intField("timeLimit", 0, 0, 24 * 60);
+    const timeLimit = intField("timeLimit", "Time Limit", 0, 0, 24 * 60);
     const hideQuizTime = boolField("hideQuizTime");
-    const feedbackMode = enumField("feedbackMode", ["RETRY", "REVEAL", "DEFAULT"], "RETRY");
-    const attemptsAllowed = intField("attemptsAllowed", 10, 0, 1000); // 0 = unlimited
-    const passingGrade = intField("passingGrade", 80, 0, 100);
-    const maxQuestionsAllowed = intField("maxQuestionsAllowed", 10, 0, 1000);
+    const feedbackMode = enumField("feedbackMode", "Feedback Mode", ["RETRY", "REVEAL", "DEFAULT"], "RETRY");
+    const attemptsAllowed = intField("attemptsAllowed", "Attempts Allowed", 10, 0, 1000); // 0 = unlimited
+    const passingGrade = intField("passingGrade", "Passing Grade", 80, 0, 100);
+    const maxQuestionsAllowed = intField("maxQuestionsAllowed", "Max Questions to Answer", 10, 0, 1000);
     const autoStart = boolField("autoStart");
-    const questionLayout = enumField("questionLayout", ["SINGLE", "ALL"], "SINGLE");
-    const questionOrder = enumField("questionOrder", ["RANDOM", "SEQUENTIAL"], "RANDOM");
+    const questionLayout = enumField("questionLayout", "Question Layout", ["SINGLE", "ALL"], "SINGLE");
+    const questionOrder = enumField("questionOrder", "Question Order", ["RANDOM", "SEQUENTIAL"], "RANDOM");
     const hideQuestionNumber = boolField("hideQuestionNumber");
-    const shortAnswerCharLimit = intField("shortAnswerCharLimit", 200, 1, 10000);
-    const essayCharLimit = intField("essayCharLimit", 500, 1, 50000);
+    const shortAnswerCharLimit = intField("shortAnswerCharLimit", "Short Answer Char Limit", 200, 1, 10000);
+    const essayCharLimit = intField("essayCharLimit", "Essay Char Limit", 500, 1, 50000);
 
     if (invalid.length)
-      return data({ error: invalid.join("; ") }, { status: 400 });
+      return data({ error: invalid.join(" ") }, { status: 400 });
 
     if (isCreate) {
       if (!moduleId) return data({ error: "Module is required." }, { status: 400 });
@@ -726,35 +728,33 @@ export async function action({ request, params }: ActionFunctionArgs) {
   if (intent === "update_question") {
     const id = formData.get("id") as string;
     if (!(await questionInCourse(id))) return data({ error: "Question not found." }, { status: 404 });
-    const title = (formData.get("title") as string)?.trim() || "";
-    const description = (formData.get("description") as string)?.trim() || null;
-    const questionType = (formData.get("questionType") as string) || "MULTIPLE_CHOICE";
-    if (!isQuestionType(questionType)) return data({ error: "Invalid question type." }, { status: 400 });
-    const parsedPoints = parseInt(String(formData.get("points") ?? ""), 10);
-    const points = Number.isInteger(parsedPoints) ? Math.min(1000, Math.max(0, parsedPoints)) : 1;
-    const answerRequired = formData.get("answerRequired") === "true";
-    const allowMultiple = formData.get("allowMultiple") === "true";
-    const randomizeAnswers = formData.get("randomizeAnswers") === "true";
+    // The question's text and its conditions are two forms: what one of them
+    // does not send stays as it is stored.
+    const text = (name: string) => formData.has(name) ? String(formData.get(name)).trim() : undefined;
+    const flag = (name: string) => formData.has(name) ? formData.get(name) === "true" : undefined;
+    const points = parseInt(String(formData.get("points") ?? ""), 10);
+    const allowMultiple = flag("allowMultiple");
+    const { questionType } = await prisma.question.update({
+      where: { id },
+      data: {
+        title: text("title"),
+        description: formData.has("description") ? text("description") || null : undefined,
+        points: Number.isInteger(points) ? Math.min(1000, Math.max(0, points)) : undefined,
+        answerRequired: flag("answerRequired"),
+        allowMultiple,
+        randomizeAnswers: flag("randomizeAnswers"),
+      },
+      select: { questionType: true },
+    });
     // Switching "Multiple Correct Answer" off must leave a single correct
     // option, otherwise the student side would accept any of the leftovers.
-    if (questionType === "MULTIPLE_CHOICE" && !allowMultiple) {
+    if (questionType === "MULTIPLE_CHOICE" && allowMultiple === false) {
       await prisma.$executeRaw`
         UPDATE "Answer" SET "isCorrect" = false
         WHERE "questionId" = ${id} AND "isCorrect" = true
           AND id <> (SELECT id FROM "Answer" WHERE "questionId" = ${id} AND "isCorrect" = true ORDER BY "order", id LIMIT 1)
       `;
     }
-    await prisma.$executeRaw`
-      UPDATE "Question" SET
-        title = ${title},
-        description = ${description},
-        "questionType" = ${questionType},
-        points = ${points},
-        "answerRequired" = ${answerRequired},
-        "allowMultiple" = ${allowMultiple},
-        "randomizeAnswers" = ${randomizeAnswers}
-      WHERE id = ${id}
-    `;
     return data({ success: true });
   }
 
@@ -995,12 +995,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
     if (!term || !definition) {
       return data({ error: "A glossary entry needs both a term and a definition." }, { status: 400 });
     }
+    const dupe = await prisma.glossaryTerm.findFirst({
+      where: { courseId, term: { equals: term, mode: "insensitive" }, ...(intent === "update_term" && { NOT: { id } }) },
+      select: { id: true },
+    });
+    if (dupe) return data({ error: `"${term}" is already in this glossary.` }, { status: 409 });
     if (intent === "create_term") {
-      const dupe = await prisma.glossaryTerm.findFirst({
-        where: { courseId, term: { equals: term, mode: "insensitive" } },
-        select: { id: true },
-      });
-      if (dupe) return data({ error: `"${term}" is already in this glossary.` }, { status: 409 });
       await prisma.glossaryTerm.create({ data: { courseId, term, definition } });
     } else {
       const r = await prisma.glossaryTerm.updateMany({
@@ -1074,12 +1074,12 @@ function LessonModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col border border-gray-100">
         {/* Header */}
-        <div className="flex items-center gap-3 px-6 py-4 border-b border-gray-200 shrink-0">
-          <FileText size={16} className="text-gray-500" />
+        <div className="flex items-center gap-3 px-4 sm:px-6 py-4 border-b border-gray-200 shrink-0">
+          <FileText size={16} className="text-gray-500 shrink-0" />
           <span className="font-semibold text-gray-900 text-sm">Lesson</span>
-          <span className="text-gray-400 text-sm">|</span>
-          <span className="text-gray-500 text-sm">Topic: {moduleName}</span>
-          <button onClick={onClose} className="ml-auto text-gray-400 hover:text-gray-600 p-1 rounded hover:bg-gray-100">
+          <span className="text-gray-500 text-sm">|</span>
+          <span className="min-w-0 truncate text-gray-500 text-sm">Topic: {moduleName}</span>
+          <button onClick={onClose} aria-label="Close" className="ml-auto text-gray-500 hover:text-gray-700 p-1 rounded hover:bg-gray-100">
             <X size={18} />
           </button>
         </div>
@@ -1098,16 +1098,16 @@ function LessonModal({
           {lesson && <input type="hidden" name="lessonId" value={lesson.id} />}
           <input type="hidden" name="lessonType" value={lessonType} />
 
-          {/* Main content row */}
-          <div className="flex flex-1 overflow-hidden min-h-0">
+          {/* Main content row; on a small screen one column that scrolls as a whole */}
+          <div className="flex-1 min-h-0 overflow-y-auto lg:flex lg:overflow-hidden">
 
           {/* Left: content */}
-          <div className="flex-1 p-6 space-y-5 overflow-y-auto border-r border-gray-100">
+          <div className="p-4 sm:p-6 space-y-5 lg:flex-1 lg:overflow-y-auto lg:border-r border-gray-100">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                Name <span className="text-red-500">*</span>
+              <label htmlFor="lesson-title" className="block text-sm font-medium text-gray-700 mb-1.5">
+                Name <span className="text-red-600">*</span>
               </label>
-              <input
+              <input id="lesson-title"
                 type="text"
                 name="title"
                 defaultValue={lesson?.title || ""}
@@ -1120,15 +1120,16 @@ function LessonModal({
 
             {/* Lesson type selector */}
             <div>
-              <label className="block text-xs font-medium text-gray-600 mb-2 uppercase tracking-wide">
+              <p className="block text-xs font-medium text-gray-600 mb-2 uppercase tracking-wide">
                 Lesson Type
-              </label>
+              </p>
               <div className="flex gap-2 flex-wrap">
                 {Object.entries(lessonTypeConfig).map(([type, { icon: Icon, label }]) => (
                   <button
                     key={type}
                     type="button"
                     onClick={() => setLessonType(type)}
+                    aria-pressed={lessonType === type}
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-all ${
                       lessonType === type
                         ? "border-blue-500 bg-blue-50 text-blue-700"
@@ -1142,8 +1143,8 @@ function LessonModal({
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1.5">Content</label>
-              <textarea
+              <label htmlFor="lesson-content" className="block text-sm font-medium text-gray-700 mb-1.5">Content</label>
+              <textarea id="lesson-content"
                 name="content"
                 defaultValue={lesson?.content || ""}
                 rows={8}
@@ -1154,13 +1155,13 @@ function LessonModal({
           </div>
 
           {/* Right: media */}
-          <div className="w-72 shrink-0 p-6 space-y-5 overflow-y-auto">
+          <div className="p-4 sm:p-6 space-y-5 lg:w-72 lg:shrink-0 lg:overflow-y-auto">
 
             {/* Featured Image */}
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-1.5">
+              <p className="block text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-1.5">
                 <Image size={13} /> Featured Image
-              </label>
+              </p>
               <ImageUpload name="thumbnailUrl" defaultValue={lesson?.thumbnailUrl || ""} label="Upload Thumbnail" />
             </div>
 
@@ -1168,30 +1169,30 @@ function LessonModal({
             {(lessonType === "VIDEO") && (
               <div className="space-y-3">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-1.5">
+                  <label htmlFor="lesson-videoUrl" className="block text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-1.5">
                     <Play size={13} /> Video URL
                   </label>
-                  <input
+                  <input id="lesson-videoUrl"
                     type="text"
                     name="videoUrl"
                     defaultValue={lesson?.videoUrl || ""}
                     placeholder="YouTube, Vimeo, or .mp4 URL"
                     className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
                   />
-                  <p className="text-[11px] text-gray-400 mt-1">YouTube, Vimeo, MP4, WebM</p>
+                  <p className="text-[11px] text-gray-500 mt-1">YouTube, Vimeo, MP4, WebM</p>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-1.5">
+                  <label htmlFor="lesson-iframeEmbed" className="block text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-1.5">
                     <Globe size={13} /> iFrame Embed <span className="text-[10px] font-normal text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded ml-1">overrides Video URL</span>
                   </label>
-                  <textarea
+                  <textarea id="lesson-iframeEmbed"
                     name="iframeEmbed"
                     defaultValue={lesson?.iframeEmbed || ""}
                     rows={3}
                     placeholder={'<iframe src="/wp-content/..." width="100%" height="100%"></iframe>'}
                     className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 font-mono resize-none"
                   />
-                  <p className="text-[11px] text-gray-400 mt-1">Paste a full &lt;iframe&gt; tag — takes priority over Video URL above</p>
+                  <p className="text-[11px] text-gray-500 mt-1">Paste a full &lt;iframe&gt; tag — takes priority over Video URL above</p>
                 </div>
               </div>
             )}
@@ -1199,10 +1200,10 @@ function LessonModal({
             {/* Storyline */}
             {lessonType === "STORYLINE" && (
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-1.5">
+                <label htmlFor="lesson-embedUrl" className="block text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-1.5">
                   <MonitorPlay size={13} /> Storyline Embed URL
                 </label>
-                <input
+                <input id="lesson-embedUrl"
                   type="url"
                   name="embedUrl"
                   defaultValue={lesson?.embedUrl || ""}
@@ -1215,10 +1216,10 @@ function LessonModal({
             {/* Download */}
             {lessonType === "DOWNLOAD" && (
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-1.5">
+                <label htmlFor="lesson-resourceUrl" className="block text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-1.5">
                   <Download size={13} /> Resource URL
                 </label>
-                <input
+                <input id="lesson-resourceUrl"
                   type="url"
                   name="resourceUrl"
                   defaultValue={lesson?.resourceUrl || ""}
@@ -1230,9 +1231,9 @@ function LessonModal({
 
             {/* Video Playback Time */}
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
+              <p className="block text-sm font-medium text-gray-700 mb-2">
                 Video Playback Time
-              </label>
+              </p>
               <div className="grid grid-cols-3 gap-2">
                 {[
                   { name: "durationH", label: "hour", defaultValue: dur.h },
@@ -1243,11 +1244,12 @@ function LessonModal({
                     <input
                       type="number"
                       name={name}
+                      aria-label={`Video playback time, ${label}`}
                       defaultValue={defaultValue}
                       min={0}
                       className="w-full border border-gray-300 rounded-lg px-2 py-2 text-sm text-center focus:outline-none focus:border-blue-500"
                     />
-                    <p className="text-[10px] text-gray-400 text-center mt-1">{label}</p>
+                    <p className="text-[10px] text-gray-500 text-center mt-1">{label}</p>
                   </div>
                 ))}
               </div>
@@ -1256,10 +1258,10 @@ function LessonModal({
             {/* Exercise Files */}
             {lessonType !== "DOWNLOAD" && (
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                <label htmlFor="lesson-resourceUrl" className="block text-sm font-medium text-gray-700 mb-1.5">
                   Exercise Files
                 </label>
-                <input
+                <input id="lesson-resourceUrl"
                   type="url"
                   name="resourceUrl"
                   defaultValue={lesson?.resourceUrl || ""}
@@ -1272,7 +1274,7 @@ function LessonModal({
           </div>{/* end main content row */}
 
           {/* Footer — normal flow, always visible at bottom */}
-          <div className="flex justify-end gap-3 px-6 py-3 bg-white border-t border-gray-200 rounded-b-2xl shrink-0">
+          <div className="flex justify-end gap-3 px-4 sm:px-6 py-3 bg-white border-t border-gray-200 rounded-b-2xl shrink-0">
             <button type="button" onClick={onClose} className="px-4 py-2 text-sm text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">
               Cancel
             </button>
@@ -1333,8 +1335,8 @@ function TrueFalseAnswerEditor({ answers, questionId }: { answers: any[]; questi
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <label className="text-sm font-semibold text-gray-700">Correct Answer</label>
-        <span className="text-[11px] text-gray-400">Select the correct option</span>
+        <p className="text-sm font-semibold text-gray-700">Correct Answer</p>
+        <span className="text-[11px] text-gray-500">Select the correct option</span>
       </div>
 
       {/* Two big selector buttons */}
@@ -1370,7 +1372,8 @@ function TrueFalseAnswerEditor({ answers, questionId }: { answers: any[]; questi
                 <button
                   type="button"
                   onClick={() => setVideoEdit(videoEdit === label ? null : label)}
-                  className="w-full flex items-center gap-2 px-4 py-2 text-[11px] text-gray-400 hover:text-gray-600 hover:bg-gray-50 transition-colors"
+                  aria-expanded={videoEdit === label}
+                  className="w-full flex items-center gap-2 px-4 py-2 text-[11px] text-gray-500 hover:text-gray-700 hover:bg-gray-50 transition-colors"
                 >
                   {ans?.videoUrl
                     ? <><span className="text-blue-500">▶</span> Video attached</>
@@ -1379,7 +1382,7 @@ function TrueFalseAnswerEditor({ answers, questionId }: { answers: any[]; questi
                   {videoEdit === label ? <ChevronUp size={11} className="ml-auto" /> : <ChevronDown size={11} className="ml-auto" />}
                 </button>
                 {videoEdit === label && ans && (
-                  <videoFetcher.Form method="post" className="px-4 pb-3 space-y-2 bg-gray-50">
+                  <videoFetcher.Form method="post" onSubmit={() => setVideoEdit(null)} className="px-4 pb-3 space-y-2 bg-gray-50">
                     <input type="hidden" name="intent" value="update_answer" />
                     <input type="hidden" name="id" value={ans.id} />
                     <input type="hidden" name="text" value={ans.text} />
@@ -1388,12 +1391,13 @@ function TrueFalseAnswerEditor({ answers, questionId }: { answers: any[]; questi
                     <input
                       name="videoUrl"
                       type="url"
+                      aria-label={`Video URL for ${label}`}
                       defaultValue={ans.videoUrl || ""}
                       className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-blue-500"
                       placeholder="YouTube, Vimeo, or .mp4"
                     />
                     <div className="flex justify-end">
-                      <button type="submit" onClick={() => setVideoEdit(null)} className="px-3 py-1 text-xs text-white bg-blue-600 rounded-lg hover:bg-blue-700">
+                      <button type="submit" className="px-3 py-1 text-xs text-white bg-blue-600 rounded-lg hover:bg-blue-700">
                         {videoFetcher.state !== "idle" ? "Saving…" : "Save"}
                       </button>
                     </div>
@@ -1446,7 +1450,7 @@ function AnswerRow({ ans, questionType, questionId }: { ans: any; questionType: 
           {questionType === "MATCHING" ? (ans.text || "—") + " → " + (ans.matchText || "?") : (ans.text || "—")}
         </span>
 
-        {ans.isOptional && <span className="text-[10px] text-gray-400 italic shrink-0">optional</span>}
+        {ans.isOptional && <span className="text-[10px] text-gray-500 italic shrink-0">optional</span>}
         {ans.videoUrl  && <span className="text-[10px] text-blue-500 shrink-0">▶ video</span>}
         {ans.imageUrl  && <span className="text-[10px] text-green-500 shrink-0">🖼</span>}
 
@@ -1454,62 +1458,58 @@ function AnswerRow({ ans, questionType, questionId }: { ans: any; questionType: 
           <moveFetcher.Form method="post" className="flex items-center shrink-0">
             <input type="hidden" name="intent" value="move_answer" />
             <input type="hidden" name="id" value={ans.id} />
-            <button type="submit" name="direction" value="up" title="Move up" className="text-gray-400 hover:text-gray-700 p-0.5"><ChevronUp size={13} /></button>
-            <button type="submit" name="direction" value="down" title="Move down" className="text-gray-400 hover:text-gray-700 p-0.5"><ChevronDown size={13} /></button>
+            <button type="submit" name="direction" value="up" title="Move up" className="text-gray-500 hover:text-gray-700 p-0.5"><ChevronUp size={13} /></button>
+            <button type="submit" name="direction" value="down" title="Move down" className="text-gray-500 hover:text-gray-700 p-0.5"><ChevronDown size={13} /></button>
           </moveFetcher.Form>
         )}
 
-        <button type="button" onClick={() => setExpanded(v => !v)} className="text-gray-400 hover:text-gray-600 p-0.5 shrink-0">
+        <button type="button" onClick={() => setExpanded(v => !v)} aria-label="Edit answer" aria-expanded={expanded} className="text-gray-500 hover:text-gray-700 p-0.5 shrink-0">
           {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
         </button>
 
         <deleteFetcher.Form method="post" className="shrink-0">
           <input type="hidden" name="intent" value="delete_answer" />
           <input type="hidden" name="id" value={ans.id} />
-          <button type="submit" className="text-red-400 hover:text-red-600 p-0.5">
+          <button type="submit" aria-label="Delete answer" className="text-red-600 hover:text-red-700 p-0.5">
             <X size={12} />
           </button>
         </deleteFetcher.Form>
       </div>
 
       {expanded && (
-        <editFetcher.Form method="post" className="px-3 pb-3 pt-2 bg-gray-50 border-t border-gray-100 space-y-2">
+        <editFetcher.Form method="post" onSubmit={() => setExpanded(false)} className="px-3 pb-3 pt-2 bg-gray-50 border-t border-gray-100 space-y-2">
           <input type="hidden" name="intent" value="update_answer" />
           <input type="hidden" name="id" value={ans.id} />
 
           {questionType === "MATCHING" ? (
             <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[11px] text-gray-500 mb-0.5">Left</label>
-                <input name="text" defaultValue={ans.text || ""} className="w-full border border-gray-300 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500" placeholder="Left item" />
-              </div>
-              <div>
-                <label className="block text-[11px] text-gray-500 mb-0.5">Right (match)</label>
-                <input name="matchText" defaultValue={ans.matchText || ""} className="w-full border border-gray-300 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500" placeholder="Right item" />
-              </div>
+              <label className="block text-[11px] text-gray-500">Left
+                <input name="text" defaultValue={ans.text || ""} className="mt-0.5 w-full text-gray-900 border border-gray-300 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500" placeholder="Left item" />
+              </label>
+              <label className="block text-[11px] text-gray-500">Right (match)
+                <input name="matchText" defaultValue={ans.matchText || ""} className="mt-0.5 w-full text-gray-900 border border-gray-300 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500" placeholder="Right item" />
+              </label>
             </div>
           ) : (
-            <div>
-              <label className="block text-[11px] text-gray-500 mb-0.5">Content</label>
-              <input name="text" defaultValue={ans.text || ""} className="w-full border border-gray-300 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500" placeholder="Answer text" />
+            <>
+              <label className="block text-[11px] text-gray-500">Content
+                <input name="text" defaultValue={ans.text || ""} className="mt-0.5 w-full text-gray-900 border border-gray-300 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500" placeholder="Answer text" />
+              </label>
               <input type="hidden" name="matchText" value="" />
-            </div>
+            </>
           )}
 
           {questionType === "IMAGE_ANSWERING" && (
-            <div>
-              <label className="block text-[11px] text-gray-500 mb-0.5">Image URL</label>
-              <input name="imageUrl" type="url" defaultValue={ans.imageUrl || ""} className="w-full border border-gray-300 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500" placeholder="https://…/image.jpg" />
-            </div>
+            <label className="block text-[11px] text-gray-500">Image URL
+              <input name="imageUrl" type="url" defaultValue={ans.imageUrl || ""} className="mt-0.5 w-full text-gray-900 border border-gray-300 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500" placeholder="https://…/image.jpg" />
+            </label>
           )}
           {questionType !== "IMAGE_ANSWERING" && <input type="hidden" name="imageUrl" value={ans.imageUrl || ""} />}
 
-          <div>
-            <label className="block text-[11px] text-gray-500 mb-0.5">
-              {questionType === "VIDEO_ANSWERING" ? <>Video URL <span className="text-red-400">*</span></> : "Video URL (optional)"}
-            </label>
-            <input name="videoUrl" type="url" defaultValue={ans.videoUrl || ""} className="w-full border border-gray-300 rounded px-2 py-1 text-xs focus:outline-none focus:border-blue-500" placeholder="YouTube, Vimeo, or .mp4" />
-          </div>
+          <label className="block text-[11px] text-gray-500">
+            {questionType === "VIDEO_ANSWERING" ? <>Video URL <span className="text-red-600">*</span></> : "Video URL (optional)"}
+            <input name="videoUrl" type="url" defaultValue={ans.videoUrl || ""} className="mt-0.5 w-full border border-gray-300 rounded px-2 py-1 text-xs text-gray-900 focus:outline-none focus:border-blue-500" placeholder="YouTube, Vimeo, or .mp4" />
+          </label>
 
           <div className="flex items-center gap-2">
             <input type="checkbox" name="isOptional" value="true" id={`opt-${ans.id}`} defaultChecked={ans.isOptional} className="rounded border-gray-300" />
@@ -1517,7 +1517,7 @@ function AnswerRow({ ans, questionType, questionId }: { ans: any; questionType: 
           </div>
 
           <div className="flex justify-end pt-1">
-            <button type="submit" onClick={() => setExpanded(false)} className="px-3 py-1 text-xs text-white bg-blue-600 rounded hover:bg-blue-700">
+            <button type="submit" className="px-3 py-1 text-xs text-white bg-blue-600 rounded hover:bg-blue-700">
               {editFetcher.state !== "idle" ? "Saving…" : "Save"}
             </button>
           </div>
@@ -1542,24 +1542,26 @@ function AddAnswerRow({ questionId, questionType }: { questionId: string; questi
       <div className="flex gap-2">
         {questionType === "MATCHING" ? (
           <>
-            <input name="text" required placeholder="Left item" className="flex-1 border border-gray-300 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:border-blue-500" />
-            <input name="matchText" placeholder="Right item" className="flex-1 border border-gray-300 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:border-blue-500" />
+            <input name="text" aria-label="Left item" required placeholder="Left item" className="flex-1 border border-gray-300 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:border-blue-500" />
+            <input name="matchText" aria-label="Right item" placeholder="Right item" className="flex-1 border border-gray-300 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:border-blue-500" />
           </>
         ) : (
-          <input name="text" placeholder={questionType === "VIDEO_ANSWERING" ? "Caption (optional)…" : "Add answer option…"} className="flex-1 border border-gray-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-blue-500" />
+          <input name="text" aria-label={questionType === "VIDEO_ANSWERING" ? "Caption (optional)" : "New answer option"} placeholder={questionType === "VIDEO_ANSWERING" ? "Caption (optional)…" : "Add answer option…"} className="flex-1 border border-gray-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-blue-500" />
         )}
         <button type="submit" disabled={addFetcher.state !== "idle"} className="px-3 py-1.5 text-xs text-white bg-gray-700 rounded-lg hover:bg-gray-800 disabled:opacity-60 shrink-0">
           {addFetcher.state !== "idle" ? "Adding…" : "Add"}
         </button>
       </div>
       {questionType === "VIDEO_ANSWERING" && (
-        <input name="videoUrl" type="url" required placeholder="Video URL (YouTube, Vimeo, or .mp4)…" className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-blue-500" />
+        <input name="videoUrl" type="url" aria-label="Video URL" required placeholder="Video URL (YouTube, Vimeo, or .mp4)…" className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-blue-500" />
       )}
     </addFetcher.Form>
   );
 }
 
-function QuestionConditionsPanel({ question, fetcher }: { question: any; fetcher: any }) {
+function QuestionConditionsPanel({ question }: { question: any }) {
+  // Its own fetcher: leaving the points field for the Save button beside it sends both at once.
+  const fetcher = useFetcher();
   const [answerRequired, setAnswerRequired] = useState<boolean>(question.answerRequired ?? false);
   const [allowMultiple, setAllowMultiple] = useState<boolean>(question.allowMultiple ?? false);
   const [randomizeAnswers, setRandomizeAnswers] = useState<boolean>(question.randomizeAnswers ?? false);
@@ -1570,9 +1572,6 @@ function QuestionConditionsPanel({ question, fetcher }: { question: any; fetcher
     const fd = new FormData();
     fd.append("intent", "update_question");
     fd.append("id", question.id);
-    fd.append("title", question.title ?? "");
-    fd.append("description", question.description ?? "");
-    fd.append("questionType", question.questionType);
     fd.append("points", String(Math.max(0, parseInt(String(vals.points), 10) || 0)));
     fd.append("answerRequired", String(vals.answerRequired));
     fd.append("allowMultiple", String(vals.allowMultiple));
@@ -1580,37 +1579,39 @@ function QuestionConditionsPanel({ question, fetcher }: { question: any; fetcher
     fetcher.submit(fd, { method: "post" });
   }
 
-  function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
-    return (
-      <div className="flex items-center justify-between py-1.5">
-        <span className="text-xs text-gray-700">{label}</span>
-        <button
-          type="button"
-          onClick={() => { onChange(!checked); save({ [label === "Answer Required" ? "answerRequired" : label === "Multiple Correct Answer" ? "allowMultiple" : "randomizeAnswers"]: !checked }); }}
-          className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${checked ? "bg-blue-600" : "bg-gray-200"}`}
-        >
-          <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${checked ? "translate-x-4" : ""}`} />
-        </button>
-      </div>
-    );
-  }
+  const toggle = (label: string, checked: boolean, onChange: (v: boolean) => void) => (
+    <div className="flex items-center justify-between py-1.5">
+      <span className="text-xs text-gray-700">{label}</span>
+      <button
+        type="button"
+        role="switch"
+        aria-label={label}
+        aria-checked={checked}
+        onClick={() => { onChange(!checked); save({ [label === "Answer Required" ? "answerRequired" : label === "Multiple Correct Answer" ? "allowMultiple" : "randomizeAnswers"]: !checked }); }}
+        className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${checked ? "bg-blue-600" : "bg-gray-200"}`}
+      >
+        <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${checked ? "translate-x-4" : ""}`} />
+      </button>
+    </div>
+  );
 
   return (
     <div className="space-y-3">
       <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Conditions</p>
 
-      <Toggle label="Answer Required" checked={answerRequired} onChange={(v) => { setAnswerRequired(v); }} />
+      {toggle("Answer Required", answerRequired, setAnswerRequired)}
 
       {question.questionType === "MULTIPLE_CHOICE" && (
         <>
-          <Toggle label="Multiple Correct Answer" checked={allowMultiple} onChange={(v) => { setAllowMultiple(v); }} />
-          <Toggle label="Randomize Choice" checked={randomizeAnswers} onChange={(v) => { setRandomizeAnswers(v); }} />
+          {toggle("Multiple Correct Answer", allowMultiple, setAllowMultiple)}
+          {toggle("Randomize Choice", randomizeAnswers, setRandomizeAnswers)}
         </>
       )}
 
       <div className="pt-1">
-        <label className="block text-xs text-gray-700 mb-1.5">Point For This Question</label>
+        <label htmlFor="question-points" className="block text-xs text-gray-700 mb-1.5">Point For This Question</label>
         <input
+          id="question-points"
           type="number"
           value={points}
           min={0}
@@ -1639,23 +1640,15 @@ function QuizModal({
   const [activeTab, setActiveTab] = useState<"details" | "settings">("details");
   const [selectedQuestion, setSelectedQuestion] = useState<any | null>(null);
   const [showTypePicker, setShowTypePicker] = useState(false);
-  const [pendingClose, setPendingClose] = useState(false);
   const [hideQuizTime, setHideQuizTime] = useState<boolean>(!!quiz?.hideQuizTime);
   // Dedicated fetcher for the quiz Details/Settings forms so a stale success
   // from some other submission can't satisfy the "close after save" guard.
   const quizFetcher = useFetcher<{ success?: boolean; error?: string }>();
 
-  // Close modal only after THIS save succeeded
+  // Close only once the save has succeeded
   useEffect(() => {
-    if (pendingClose && quizFetcher.state === "idle" && quizFetcher.data?.success) {
-      setPendingClose(false);
-      onClose();
-    }
-    if (pendingClose && quizFetcher.state === "idle" && quizFetcher.data?.error) {
-      setPendingClose(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quizFetcher.state, quizFetcher.data, pendingClose]);
+    if (quizFetcher.state === "idle" && quizFetcher.data?.success) onClose();
+  }, [quizFetcher.state, quizFetcher.data]);
 
   const quizError = quizFetcher.state === "idle" ? quizFetcher.data?.error : undefined;
 
@@ -1665,18 +1658,24 @@ function QuizModal({
     ? (questions.find((q: any) => q.id === selectedQuestion.id) ?? selectedQuestion)
     : null;
 
+  // On a small screen the chosen question opens below the list.
+  const editor = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selectedQuestion) editor.current?.scrollIntoView({ block: "nearest" });
+  }, [selectedQuestion?.id]);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl flex flex-col border border-gray-100" style={{ height: "calc(100vh - 32px)" }}>
-        {/* Header */}
-        <div className="flex items-center gap-4 px-6 py-3.5 border-b border-gray-200 shrink-0">
-          <div className="flex items-center gap-2">
-            <HelpCircle size={16} className="text-gray-500" />
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl h-[calc(100dvh-2rem)] flex flex-col border border-gray-100">
+        {/* Header; on a phone the two tabs have a row of their own */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 sm:px-6 py-3.5 border-b border-gray-200 shrink-0">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-initial">
+            <HelpCircle size={16} className="text-gray-500 shrink-0" />
             <span className="font-semibold text-gray-900 text-sm">Quiz</span>
-            <span className="text-gray-400 text-sm">|</span>
-            <span className="text-gray-500 text-sm">Topic: {moduleName}</span>
+            <span className="text-gray-500 text-sm">|</span>
+            <span className="min-w-0 truncate text-gray-500 text-sm">Topic: {moduleName}</span>
           </div>
-          <div className="flex gap-1 ml-6">
+          <div className="order-last flex w-full gap-1 sm:order-none sm:ml-6 sm:w-auto">
             {(["details", "settings"] as const).map((tab) => (
               <button
                 key={tab}
@@ -1691,15 +1690,15 @@ function QuizModal({
               </button>
             ))}
           </div>
-          <button onClick={onClose} className="ml-auto text-gray-400 hover:text-gray-600 p-1 rounded hover:bg-gray-100">
+          <button onClick={onClose} aria-label="Close" className="ml-auto text-gray-500 hover:text-gray-700 p-1 rounded hover:bg-gray-100">
             <X size={18} />
           </button>
         </div>
 
         {activeTab === "details" && (
-          <div className="flex flex-1 overflow-hidden min-h-0">
+          <div className="flex-1 min-h-0 overflow-y-auto lg:flex lg:overflow-hidden">
             {/* Left: quiz title + question list */}
-            <div className="w-72 shrink-0 border-r border-gray-100 flex flex-col min-h-0">
+            <div className="border-b lg:border-b-0 lg:border-r border-gray-100 flex flex-col lg:w-72 lg:shrink-0 lg:min-h-0">
               <quizFetcher.Form method="post" className="p-4 space-y-3 border-b border-gray-100 shrink-0">
                 <input type="hidden" name="intent" value={quiz ? "update_quiz" : "create_quiz"} />
                 <input type="hidden" name="moduleId" value={moduleId} />
@@ -1709,15 +1708,14 @@ function QuizModal({
                     <AlertCircle size={12} className="shrink-0" /> {quizError}
                   </div>
                 )}
-                <textarea name="title" defaultValue={quiz?.title || ""} placeholder="Add quiz title" rows={2}
+                <textarea name="title" aria-label="Quiz title" defaultValue={quiz?.title || ""} placeholder="Add quiz title" rows={2}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 resize-none" />
-                <textarea name="summary" defaultValue={quiz?.summary || ""} placeholder="Add a summary" rows={2}
+                <textarea name="summary" aria-label="Quiz summary" defaultValue={quiz?.summary || ""} placeholder="Add a summary" rows={2}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 resize-none" />
                 <div className="flex gap-2">
                   <button type="button" onClick={onClose} className="flex-1 px-3 py-1.5 text-xs text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50">Cancel</button>
                   <button type="submit" disabled={quizFetcher.state !== "idle"}
-                    className="flex-1 px-3 py-1.5 text-xs text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-60"
-                    onClick={() => setPendingClose(true)}>{quizFetcher.state !== "idle" ? "Saving…" : "Ok"}</button>
+                    className="flex-1 px-3 py-1.5 text-xs text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-60">{quizFetcher.state !== "idle" ? "Saving…" : "Ok"}</button>
                 </div>
               </quizFetcher.Form>
 
@@ -1729,6 +1727,8 @@ function QuizModal({
                     <button
                       type="button"
                       onClick={() => setShowTypePicker(v => !v)}
+                      aria-label="Add a question"
+                      aria-expanded={showTypePicker}
                       className="w-7 h-7 flex items-center justify-center bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
                     >
                       <Plus size={14} />
@@ -1758,9 +1758,9 @@ function QuizModal({
               </div>
 
               {/* Question list — scrollable */}
-              <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-1.5">
+              <div className="max-h-52 overflow-y-auto px-3 pb-3 space-y-1.5 lg:max-h-none lg:flex-1">
                 {questions.length === 0 && (
-                  <p className="text-xs text-gray-400 italic py-3 text-center">No questions added yet.</p>
+                  <p className="text-xs text-gray-500 italic py-3 text-center">No questions added yet.</p>
                 )}
 
                 {questions.map((q: any, idx: number) => {
@@ -1781,7 +1781,7 @@ function QuizModal({
                       )}
                       <div>
                         <span className="font-medium">{idx + 1}. {q.title || "Untitled"}</span>
-                        <span className="block text-[10px] text-gray-400 mt-0.5">{typeDef?.label ?? q.questionType.replace(/_/g, " ")}</span>
+                        <span className="block text-[10px] text-gray-500 mt-0.5">{typeDef?.label ?? q.questionType.replace(/_/g, " ")}</span>
                       </div>
                     </button>
                   );
@@ -1789,29 +1789,25 @@ function QuizModal({
               </div>
             </div>
 
-            {/* Center + Right: 3-column question editor */}
-            <div className="flex flex-1 overflow-hidden min-h-0" onClick={() => setShowTypePicker(false)}>
+            {/* Center + Right: question editor */}
+            <div ref={editor} className="lg:flex lg:flex-1 lg:overflow-hidden lg:min-h-0" onClick={() => setShowTypePicker(false)}>
               {syncedQuestion ? (
                 <>
                   {/* Center: question editor */}
-                  <div className="flex-1 p-6 overflow-y-auto min-h-0 space-y-5">
+                  <div className="p-4 sm:p-6 space-y-5 lg:flex-1 lg:overflow-y-auto lg:min-h-0">
                     {/* Question number + title + description form */}
                     <fetcher.Form key={syncedQuestion.id} method="post" className="space-y-3">
                       <input type="hidden" name="intent" value="update_question" />
                       <input type="hidden" name="id" value={syncedQuestion.id} />
-                      <input type="hidden" name="questionType" value={syncedQuestion.questionType} />
-                      <input type="hidden" name="points" value={syncedQuestion.points ?? 1} />
-                      <input type="hidden" name="answerRequired" value={String(syncedQuestion.answerRequired ?? false)} />
-                      <input type="hidden" name="allowMultiple" value={String(syncedQuestion.allowMultiple ?? false)} />
-                      <input type="hidden" name="randomizeAnswers" value={String(syncedQuestion.randomizeAnswers ?? false)} />
 
                       <div>
-                        <p className="text-xs text-gray-400 mb-1 font-medium uppercase tracking-wide">
+                        <p className="text-xs text-gray-500 mb-1 font-medium uppercase tracking-wide">
                           {(questions.indexOf(syncedQuestion) + 1) || ""}. Question
                         </p>
                         <input
                           type="text"
                           name="title"
+                          aria-label="Question"
                           defaultValue={syncedQuestion.title}
                           className="w-full text-lg font-semibold text-gray-900 border-0 border-b-2 border-gray-200 px-0 py-1 focus:outline-none focus:border-blue-500 bg-transparent"
                           placeholder="Enter your question…"
@@ -1819,6 +1815,7 @@ function QuizModal({
                       </div>
                       <textarea
                         name="description"
+                        aria-label="Question description (optional)"
                         defaultValue={syncedQuestion.description || ""}
                         rows={2}
                         placeholder="Description (optional)"
@@ -1838,13 +1835,13 @@ function QuizModal({
                     ) : TYPES_WITH_ANSWERS.has(syncedQuestion.questionType) && (
                       <div className="space-y-3">
                         <div className="flex items-center justify-between">
-                          <label className="text-sm font-semibold text-gray-700">
+                          <p className="text-sm font-semibold text-gray-700">
                             {syncedQuestion.questionType === "MATCHING" ? "Match Pairs" :
                              syncedQuestion.questionType === "ORDERING" ? "Items (correct order)" :
                              syncedQuestion.questionType === "IMAGE_ANSWERING" ? "Answer Images" :
                              syncedQuestion.questionType === "VIDEO_ANSWERING" ? "Answer Videos" : "Answers"}
-                          </label>
-                          <span className="text-[11px] text-gray-400">
+                          </p>
+                          <span className="text-[11px] text-gray-500">
                             {syncedQuestion.questionType === "FILL_BLANK" ? "✓ = accepted" :
                              syncedQuestion.questionType !== "ORDERING" ? "✓ = correct" : ""}
                           </span>
@@ -1873,7 +1870,7 @@ function QuizModal({
 
                     {/* Info for text-based types */}
                     {(syncedQuestion.questionType === "SHORT_ANSWER" || syncedQuestion.questionType === "ESSAY") && (
-                      <p className="text-xs text-gray-400 bg-gray-50 rounded-lg px-4 py-3 border border-gray-100">
+                      <p className="text-xs text-gray-500 bg-gray-50 rounded-lg px-4 py-3 border border-gray-100">
                         {syncedQuestion.questionType === "SHORT_ANSWER"
                           ? "Students type a short text response. No answer options needed."
                           : "Students write an essay response. No answer options needed."}
@@ -1881,18 +1878,18 @@ function QuizModal({
                     )}
 
                     {/* Delete */}
-                    <fetcher.Form method="post" className="pt-2">
+                    <fetcher.Form method="post" className="pt-2" onSubmit={() => setSelectedQuestion(null)}>
                       <input type="hidden" name="intent" value="delete_question" />
                       <input type="hidden" name="id" value={syncedQuestion.id} />
-                      <button type="submit" onClick={() => setSelectedQuestion(null)}
-                        className="flex items-center gap-1.5 text-xs text-red-400 hover:text-red-600">
+                      <button type="submit"
+                        className="flex items-center gap-1.5 text-xs text-red-600 hover:text-red-700">
                         <Trash2 size={12} /> Delete Question
                       </button>
                     </fetcher.Form>
                   </div>
 
                   {/* Right: conditions panel */}
-                  <div className="w-52 shrink-0 border-l border-gray-100 p-4 overflow-y-auto space-y-5">
+                  <div className="border-t lg:border-t-0 lg:border-l border-gray-100 p-4 space-y-5 lg:w-52 lg:shrink-0 lg:overflow-y-auto">
                     {/* Question Type badge */}
                     <div>
                       <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Question Type</p>
@@ -1907,11 +1904,11 @@ function QuizModal({
                     </div>
 
                     {/* Conditions */}
-                    <QuestionConditionsPanel key={syncedQuestion.id} question={syncedQuestion} fetcher={fetcher} />
+                    <QuestionConditionsPanel key={syncedQuestion.id} question={syncedQuestion} />
                   </div>
                 </>
               ) : (
-                <div className="flex-1 flex flex-col items-center justify-center text-center text-gray-400 p-6">
+                <div className="flex-1 flex flex-col items-center justify-center text-center text-gray-500 p-6">
                   <div className="w-24 h-24 rounded-full bg-gray-100 flex items-center justify-center mb-4">
                     <HelpCircle size={36} className="text-gray-300" />
                   </div>
@@ -1925,7 +1922,7 @@ function QuizModal({
 
         {activeTab === "settings" && (
           <div className="flex-1 overflow-y-auto min-h-0">
-            <quizFetcher.Form method="post" className="p-6 space-y-6" onSubmit={() => setPendingClose(true)}>
+            <quizFetcher.Form method="post" className="p-4 sm:p-6 space-y-6">
               {quizError && (
                 <div className="flex items-center gap-2 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2.5">
                   <AlertCircle size={14} className="shrink-0" /> {quizError}
@@ -1941,53 +1938,54 @@ function QuizModal({
                   type="button"
                   className="w-full flex items-center justify-between px-5 py-4 font-semibold text-sm text-gray-900"
                 >
-                  Basic Settings <ChevronDown size={16} className="text-gray-400" />
+                  Basic Settings <ChevronDown size={16} className="text-gray-500" />
                 </button>
                 <div className="px-5 pb-5 space-y-4 border-t border-gray-200">
-                  <div className="grid grid-cols-2 gap-4 mt-4">
+                  <div className="grid gap-4 mt-4 sm:grid-cols-2">
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1.5">Time Limit</label>
+                      <label htmlFor="quiz-timeLimit" className="block text-sm font-medium text-gray-700 mb-1.5">Time Limit</label>
                       <div className="flex gap-2">
-                        <input type="number" name="timeLimit" defaultValue={quiz?.timeLimit ?? 0} min={0} className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+                        <input id="quiz-timeLimit" type="number" name="timeLimit" defaultValue={quiz?.timeLimit ?? 0} min={0} className="min-w-0 flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
                         <span className="flex items-center text-sm text-gray-500 px-2">Minutes</span>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between pt-6">
-                      <label className="text-sm font-medium text-gray-700">Hide Quiz Time</label>
+                    <div className="flex items-center justify-between sm:pt-6">
+                      <p className="text-sm font-medium text-gray-700">Hide Quiz Time</p>
                       <input type="hidden" name="hideQuizTime" value={hideQuizTime ? "true" : "false"} />
                       <button
                         type="button"
                         role="switch"
+                        aria-label="Hide quiz time"
                         aria-checked={hideQuizTime}
                         onClick={() => setHideQuizTime((v) => !v)}
                         className={`relative w-10 h-5 rounded-full transition-colors ${hideQuizTime ? "bg-blue-600" : "bg-gray-200"}`}
                       >
-                        <span className={`absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${hideQuizTime ? "translate-x-5" : "translate-x-0.5"}`} />
+                        <span className={`absolute top-0.5 left-0 w-4 h-4 bg-white rounded-full shadow transition-transform ${hideQuizTime ? "translate-x-5" : "translate-x-0.5"}`} />
                       </button>
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1.5">Feedback Mode</label>
-                    <select name="feedbackMode" defaultValue={quiz?.feedbackMode || "RETRY"} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
+                    <label htmlFor="quiz-feedbackMode" className="block text-sm font-medium text-gray-700 mb-1.5">Feedback Mode</label>
+                    <select id="quiz-feedbackMode" name="feedbackMode" defaultValue={quiz?.feedbackMode || "RETRY"} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
                       <option value="RETRY">Retry — Allows students to retake the quiz after their first attempt.</option>
                       <option value="REVEAL">Reveal — Shows correct answers after submission.</option>
                       <option value="DEFAULT">Default — Standard feedback mode.</option>
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-4">
+                  <div className="grid gap-4 sm:grid-cols-3">
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1.5">Attempts Allowed</label>
-                      <input type="number" name="attemptsAllowed" defaultValue={quiz?.attemptsAllowed ?? 10} min={1} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+                      <label htmlFor="quiz-attemptsAllowed" className="block text-sm font-medium text-gray-700 mb-1.5">Attempts Allowed</label>
+                      <input id="quiz-attemptsAllowed" type="number" name="attemptsAllowed" defaultValue={quiz?.attemptsAllowed ?? 10} min={1} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1.5">Passing Grade (%)</label>
-                      <input type="number" name="passingGrade" defaultValue={quiz?.passingGrade ?? 80} min={0} max={100} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+                      <label htmlFor="quiz-passingGrade" className="block text-sm font-medium text-gray-700 mb-1.5">Passing Grade (%)</label>
+                      <input id="quiz-passingGrade" type="number" name="passingGrade" defaultValue={quiz?.passingGrade ?? 80} min={0} max={100} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1.5">Max Questions to Answer</label>
-                      <input type="number" name="maxQuestionsAllowed" defaultValue={quiz?.maxQuestionsAllowed ?? 10} min={1} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+                      <label htmlFor="quiz-maxQuestionsAllowed" className="block text-sm font-medium text-gray-700 mb-1.5">Max Questions to Answer</label>
+                      <input id="quiz-maxQuestionsAllowed" type="number" name="maxQuestionsAllowed" defaultValue={quiz?.maxQuestionsAllowed ?? 10} min={1} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
                     </div>
                   </div>
                 </div>
@@ -1996,33 +1994,33 @@ function QuizModal({
               {/* Advanced Settings */}
               <div className="bg-gray-50 rounded-xl border border-gray-200 overflow-hidden">
                 <button type="button" className="w-full flex items-center justify-between px-5 py-4 font-semibold text-sm text-gray-900">
-                  Advanced Settings <ChevronDown size={16} className="text-gray-400" />
+                  Advanced Settings <ChevronDown size={16} className="text-gray-500" />
                 </button>
                 <div className="px-5 pb-5 space-y-4 border-t border-gray-200 mt-0">
-                  <div className="grid grid-cols-2 gap-4 mt-4">
+                  <div className="grid gap-4 mt-4 sm:grid-cols-2">
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1.5">Question Layout</label>
-                      <select name="questionLayout" defaultValue={quiz?.questionLayout || "SINGLE"} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
+                      <label htmlFor="quiz-questionLayout" className="block text-sm font-medium text-gray-700 mb-1.5">Question Layout</label>
+                      <select id="quiz-questionLayout" name="questionLayout" defaultValue={quiz?.questionLayout || "SINGLE"} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
                         <option value="SINGLE">Single question</option>
                         <option value="ALL">All at once</option>
                       </select>
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1.5">Question Order</label>
-                      <select name="questionOrder" defaultValue={quiz?.questionOrder || "RANDOM"} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
+                      <label htmlFor="quiz-questionOrder" className="block text-sm font-medium text-gray-700 mb-1.5">Question Order</label>
+                      <select id="quiz-questionOrder" name="questionOrder" defaultValue={quiz?.questionOrder || "RANDOM"} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
                         <option value="RANDOM">Random</option>
                         <option value="SEQUENTIAL">Sequential</option>
                       </select>
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid gap-4 sm:grid-cols-2">
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1.5">Short Answer Char Limit</label>
-                      <input type="number" name="shortAnswerCharLimit" defaultValue={quiz?.shortAnswerCharLimit ?? 200} min={1} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+                      <label htmlFor="quiz-shortAnswerCharLimit" className="block text-sm font-medium text-gray-700 mb-1.5">Short Answer Char Limit</label>
+                      <input id="quiz-shortAnswerCharLimit" type="number" name="shortAnswerCharLimit" defaultValue={quiz?.shortAnswerCharLimit ?? 200} min={1} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1.5">Essay Char Limit</label>
-                      <input type="number" name="essayCharLimit" defaultValue={quiz?.essayCharLimit ?? 500} min={1} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+                      <label htmlFor="quiz-essayCharLimit" className="block text-sm font-medium text-gray-700 mb-1.5">Essay Char Limit</label>
+                      <input id="quiz-essayCharLimit" type="number" name="essayCharLimit" defaultValue={quiz?.essayCharLimit ?? 500} min={1} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
                     </div>
                   </div>
                 </div>
@@ -2041,6 +2039,13 @@ function QuizModal({
   );
 }
 
+/** Says that a step was saved: its button can be far below what was changed. */
+function useSavedToast({ state, data }: { state: string; data?: { success?: boolean } }) {
+  useEffect(() => {
+    if (state === "idle" && data?.success) showToast("Saved.");
+  }, [state, data]);
+}
+
 // ── Step 1: Basics ────────────────────────────────────────────────────────────
 
 function BasicsStep({ course }: { course: any }) {
@@ -2054,10 +2059,10 @@ function BasicsStep({ course }: { course: any }) {
   const [iconSet, setIconSet] = useState<string>(course.iconSet ?? "");
   const [isPublicCourse, setIsPublicCourse] = useState<boolean>(course.isPublic ?? false);
 
-  const titleSlug = course.title.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
+  useSavedToast(fetcher);
 
   return (
-    <fetcher.Form method="post" className="flex gap-6 items-start">
+    <fetcher.Form method="post" className="flex flex-col gap-6 lg:flex-row lg:items-start">
       <input type="hidden" name="intent" value="update_basics" />
       <input type="hidden" name="courseType" value={courseType} />
       <input type="hidden" name="contentType" value={contentType} />
@@ -2068,10 +2073,10 @@ function BasicsStep({ course }: { course: any }) {
       <div className="flex-1 space-y-5 min-w-0">
         {/* Title */}
         <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <label className="block text-sm font-medium text-gray-700 mb-1.5">
-            Title <span className="text-red-500">*</span>
+          <label htmlFor="course-title" className="block text-sm font-medium text-gray-700 mb-1.5">
+            Title <span className="text-red-600">*</span>
           </label>
-          <input
+          <input id="course-title"
             type="text"
             name="title"
             defaultValue={course.title}
@@ -2079,15 +2084,12 @@ function BasicsStep({ course }: { course: any }) {
             className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
             placeholder="Enter course title"
           />
-          <p className="text-[11px] text-gray-400 mt-1.5">
-            Course URL: <span className="text-gray-500">http://instructionalgraphics.local/courses/{titleSlug}</span>
-          </p>
         </div>
 
         {/* Summary */}
         <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <label className="block text-sm font-medium text-gray-700 mb-1.5">Summary</label>
-          <input
+          <label htmlFor="course-summary" className="block text-sm font-medium text-gray-700 mb-1.5">Summary</label>
+          <input id="course-summary"
             type="text"
             name="summary"
             defaultValue={course.summary || ""}
@@ -2098,8 +2100,8 @@ function BasicsStep({ course }: { course: any }) {
 
         {/* Description */}
         <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <label className="block text-sm font-medium text-gray-700 mb-1.5">Description</label>
-          <textarea
+          <label htmlFor="course-description" className="block text-sm font-medium text-gray-700 mb-1.5">Description</label>
+          <textarea id="course-description"
             name="description"
             defaultValue={course.description || ""}
             rows={6}
@@ -2114,8 +2116,8 @@ function BasicsStep({ course }: { course: any }) {
           <div className="p-5 space-y-4">
             {/* General tab content */}
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1.5">Difficulty Level</label>
-              <select
+              <label htmlFor="course-difficulty" className="block text-sm font-medium text-gray-700 mb-1.5">Difficulty Level</label>
+              <select id="course-difficulty"
                 name="difficulty"
                 defaultValue={course.difficulty || "Intermediate"}
                 className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
@@ -2129,17 +2131,20 @@ function BasicsStep({ course }: { course: any }) {
             <div className="flex items-center justify-between py-2 border-t border-gray-100">
               <div>
                 <p className="text-sm font-medium text-gray-700">Public Course</p>
-                <p className="text-xs text-gray-400">Visible in the public catalog</p>
+                <p className="text-xs text-gray-500">Visible in the public catalog</p>
               </div>
               <button
                 type="button"
+                role="switch"
+                aria-label="Public course"
+                aria-checked={isPublicCourse}
                 onClick={() => setIsPublicCourse((v) => !v)}
                 style={{ backgroundColor: isPublicCourse ? "#2563eb" : "#e5e7eb" }}
                 className="w-11 h-6 rounded-full relative transition-colors duration-200"
               >
                 <span
                   style={{ transform: isPublicCourse ? "translateX(20px)" : "translateX(2px)" }}
-                  className="absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform duration-200"
+                  className="absolute top-0.5 left-0 w-5 h-5 bg-white rounded-full shadow transition-transform duration-200"
                 />
               </button>
             </div>
@@ -2147,24 +2152,27 @@ function BasicsStep({ course }: { course: any }) {
             <div className="flex items-center justify-between py-2 border-t border-gray-100">
               <div>
                 <p className="text-sm font-medium text-gray-700">Q&A</p>
-                <p className="text-xs text-gray-400">Enable Q&A for this course</p>
+                <p className="text-xs text-gray-500">Enable Q&A for this course</p>
               </div>
               <button
                 type="button"
+                role="switch"
+                aria-label="Q&A"
+                aria-checked={isQA}
                 onClick={() => setIsQA((v) => !v)}
                 style={{ backgroundColor: isQA ? "#2563eb" : "#e5e7eb" }}
                 className="w-11 h-6 rounded-full relative transition-colors duration-200"
               >
                 <span
                   style={{ transform: isQA ? "translateX(20px)" : "translateX(2px)" }}
-                  className="absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform duration-200"
+                  className="absolute top-0.5 left-0 w-5 h-5 bg-white rounded-full shadow transition-transform duration-200"
                 />
               </button>
             </div>
 
             {/* Content type */}
             <div className="border-t border-gray-100 pt-4">
-              <label className="block text-sm font-medium text-gray-700 mb-2">Default Content Type</label>
+              <p className="block text-sm font-medium text-gray-700 mb-2">Default Content Type</p>
               <div className="grid grid-cols-2 gap-3">
                 {[
                   { type: "STORYLINE", icon: MonitorPlay, label: "Articulate Storyline", sub: "Embedded iframe" },
@@ -2174,16 +2182,17 @@ function BasicsStep({ course }: { course: any }) {
                     key={type}
                     type="button"
                     onClick={() => setContentType(type)}
+                    aria-pressed={contentType === type}
                     className={`flex items-center gap-3 border-2 rounded-xl px-4 py-3 transition-all text-left ${
                       contentType === type
                         ? type === "STORYLINE" ? "border-purple-500 bg-purple-50 text-purple-700" : "border-blue-500 bg-blue-50 text-blue-700"
-                        : "border-gray-200 bg-white text-gray-500 hover:border-gray-300"
+                        : "border-gray-200 bg-white text-gray-600 hover:border-gray-300"
                     }`}
                   >
                     <Icon size={18} />
                     <div>
                       <p className="text-sm font-semibold">{label}</p>
-                      <p className="text-xs opacity-70">{sub}</p>
+                      <p className="text-xs">{sub}</p>
                     </div>
                   </button>
                 ))}
@@ -2192,14 +2201,14 @@ function BasicsStep({ course }: { course: any }) {
 
             {/* Flat course URL */}
             <div className="border-t border-gray-100 pt-4">
-              <label className="block text-sm font-medium text-gray-700 mb-1.5">
+              <label htmlFor="course-url" className="block text-sm font-medium text-gray-700 mb-1.5">
                 {contentType === "STORYLINE" ? "Storyline Embed URL" : "Video URL"}
-                <span className="text-gray-400 font-normal text-xs ml-1">(flat — no curriculum)</span>
+                <span className="text-gray-500 font-normal text-xs ml-1">(flat — no curriculum)</span>
               </label>
               {contentType === "STORYLINE" ? (
-                <input type="url" name="embedUrl" defaultValue={course.embedUrl || ""} placeholder="https://…/story_html5.html" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+                <input id="course-url" type="url" name="embedUrl" defaultValue={course.embedUrl || ""} placeholder="https://…/story_html5.html" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
               ) : (
-                <input type="url" name="videoUrl" defaultValue={course.videoUrl || ""} placeholder="YouTube, Vimeo, or .mp4 URL" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+                <input id="course-url" type="url" name="videoUrl" defaultValue={course.videoUrl || ""} placeholder="YouTube, Vimeo, or .mp4 URL" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
               )}
             </div>
           </div>
@@ -2207,20 +2216,20 @@ function BasicsStep({ course }: { course: any }) {
       </div>
 
       {/* Right sidebar */}
-      <div className="w-72 shrink-0 space-y-4">
+      <div className="space-y-4 lg:w-72 lg:shrink-0">
         {/* Visibility */}
         <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-3">
-          <label className="block text-sm font-semibold text-gray-900">Visibility</label>
-          <select key={course.status} name="status" defaultValue={course.status} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
+          <label htmlFor="course-status" className="block text-sm font-semibold text-gray-900">Visibility</label>
+          <select id="course-status" key={course.status} name="status" defaultValue={course.status} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
             <option value="PUBLISHED">Public</option>
             <option value="DRAFT">Draft</option>
           </select>
-          <p className="text-[11px] text-gray-400">Last updated on {new Date(course.updatedAt).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric" })}</p>
+          <p className="text-[11px] text-gray-500">Last updated on {new Date(course.updatedAt).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric" })}</p>
         </div>
 
         {/* Module icons */}
         <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-3">
-          <label className="block text-sm font-semibold text-gray-900">Module Icons</label>
+          <p className="block text-sm font-semibold text-gray-900">Module Icons</p>
           <p className="text-[11px] text-gray-500 -mt-1">
             Shown beside each module in the course player. Icons are applied in module order.
           </p>
@@ -2235,6 +2244,7 @@ function BasicsStep({ course }: { course: any }) {
                 key={opt.value}
                 type="button"
                 onClick={() => setIconSet(opt.value)}
+                aria-pressed={iconSet === opt.value}
                 className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg border text-left text-sm transition-colors ${
                   iconSet === opt.value
                     ? "border-blue-500 bg-blue-50 text-blue-900 font-medium"
@@ -2261,20 +2271,20 @@ function BasicsStep({ course }: { course: any }) {
 
         {/* Featured Image */}
         <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-3">
-          <label className="block text-sm font-semibold text-gray-900">Featured Image</label>
+          <p className="block text-sm font-semibold text-gray-900">Featured Image</p>
           <ImageUpload name="thumbnailUrl" defaultValue={course.thumbnailUrl || ""} label="Upload Thumbnail" />
         </div>
 
         {/* Intro Video */}
         <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-3">
-          <label className="block text-sm font-semibold text-gray-900">Intro Video</label>
-          <input type="url" name="introVideoUrl" defaultValue={course.introVideoUrl || ""} placeholder="YouTube or Vimeo URL" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
-          <p className="text-[11px] text-gray-400">MP4, and WebM formats, up to 300 MB</p>
+          <label htmlFor="course-introVideoUrl" className="block text-sm font-semibold text-gray-900">Intro Video</label>
+          <input id="course-introVideoUrl" type="url" name="introVideoUrl" defaultValue={course.introVideoUrl || ""} placeholder="YouTube or Vimeo URL" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+          <p className="text-[11px] text-gray-500">MP4, and WebM formats, up to 300 MB</p>
         </div>
 
         {/* Pricing Model */}
         <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-3">
-          <label className="block text-sm font-semibold text-gray-900">Pricing Model</label>
+          <p className="block text-sm font-semibold text-gray-900">Pricing Model</p>
           <div className="flex gap-3">
             {["FREE", "PAID"].map((type) => (
               <label key={type} className="flex items-center gap-2 cursor-pointer">
@@ -2292,18 +2302,18 @@ function BasicsStep({ course }: { course: any }) {
           <div className="space-y-2 pt-1">
             {courseType === "PAID" && (
               <div className="relative">
-                <span className="absolute inset-y-0 left-3 flex items-center text-gray-400 text-sm">$</span>
-                <input type="number" name="price" defaultValue={course.price || ""} min="0" step="0.01" placeholder="0.00" className="w-full border border-gray-300 rounded-lg pl-7 pr-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+                <span className="absolute inset-y-0 left-3 flex items-center text-gray-500 text-sm">$</span>
+                <input type="number" name="price" aria-label="Price in US dollars" defaultValue={course.price || ""} min="0" step="0.01" placeholder="0.00" className="w-full border border-gray-300 rounded-lg pl-7 pr-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
               </div>
             )}
             {/* Shown for Free too: a free course also needs a key, so it can be given out through Shopify.
                 Keyed on the stored id so that after a save it shows the number that was kept. */}
-            <input key={course.shopifyProductId || ""} type="text" name="shopifyProductId" defaultValue={course.shopifyProductId || ""} placeholder="Shopify Product ID" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
-            <p className="text-[11px] text-gray-400">
+            <input key={course.shopifyProductId || ""} type="text" name="shopifyProductId" aria-label="Shopify product ID" defaultValue={course.shopifyProductId || ""} placeholder="Shopify Product ID" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+            <p className="text-[11px] text-gray-500">
               Accepts the numeric product ID, a <span className="font-mono text-gray-500">gid://shopify/Product/…</span> ID
               or the product's admin URL (saved as the number).
             </p>
-            <p className="text-[11px] text-gray-400">
+            <p className="text-[11px] text-gray-500">
               Shopify orders for this product create license keys for this course. Alternatively set the variant SKU to this course ID:{" "}
               <span className="font-mono text-gray-500 break-all select-all">{course.id}</span>
             </p>
@@ -2312,11 +2322,12 @@ function BasicsStep({ course }: { course: any }) {
               key={(course.shopifyBundleProductIds ?? []).join(",")}
               type="text"
               name="shopifyBundleProductIds"
+              aria-label="Bundle product IDs (optional)"
               defaultValue={(course.shopifyBundleProductIds ?? []).join(", ")}
               placeholder="Bundle product IDs (optional)"
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
             />
-            <p className="text-[11px] text-gray-400">
+            <p className="text-[11px] text-gray-500">
               Shopify bundle products that also unlock this course, comma separated. Enter the bundle's product ID on
               every course in the bundle: one bundle purchase then issues a key for each of them.
             </p>
@@ -2325,10 +2336,10 @@ function BasicsStep({ course }: { course: any }) {
 
         {/* Categories & Instructor */}
         <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-3">
-          <label className="block text-sm font-semibold text-gray-900">Categories</label>
-          <input type="text" name="category" defaultValue={course.category || ""} placeholder="e.g. Compliance, Safety" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
-          <label className="block text-sm font-semibold text-gray-900 pt-1">Instructor</label>
-          <input type="text" name="instructor" defaultValue={course.instructor || ""} placeholder="e.g. Jane Smith" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+          <label htmlFor="course-category" className="block text-sm font-semibold text-gray-900">Categories</label>
+          <input id="course-category" type="text" name="category" defaultValue={course.category || ""} placeholder="e.g. Compliance, Safety" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+          <label htmlFor="course-instructor" className="block text-sm font-semibold text-gray-900 pt-1">Instructor</label>
+          <input id="course-instructor" type="text" name="instructor" defaultValue={course.instructor || ""} placeholder="e.g. Jane Smith" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
         </div>
 
         {/* Next to the button, so a refused save (e.g. a Shopify product id
@@ -2517,8 +2528,8 @@ function CurriculumStep({ course, fetcher }: { course: any; fetcher: any }) {
             >
               {/* Module header */}
               <div className="flex items-center gap-2 px-4 py-3 bg-gray-50/80">
-                <GripVertical size={16} className="text-gray-400 shrink-0 cursor-grab active:cursor-grabbing" />
-                <button onClick={() => toggleModule(module.id)} className="text-gray-400 hover:text-gray-600 shrink-0">
+                <GripVertical size={16} className="text-gray-500 shrink-0 cursor-grab active:cursor-grabbing" />
+                <button onClick={() => toggleModule(module.id)} aria-label={`Contents of ${module.title}`} aria-expanded={isExpanded} className="text-gray-500 hover:text-gray-700 shrink-0">
                   {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                 </button>
 
@@ -2526,21 +2537,21 @@ function CurriculumStep({ course, fetcher }: { course: any; fetcher: any }) {
                   <fetcher.Form method="post" className="flex-1 flex items-center gap-2" onSubmit={() => setEditingModuleId(null)}>
                     <input type="hidden" name="intent" value="update_module" />
                     <input type="hidden" name="id" value={module.id} />
-                    <input type="text" name="title" defaultValue={module.title} autoFocus required className="flex-1 text-sm border border-gray-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-blue-500" />
+                    <input type="text" name="title" aria-label="Topic title" defaultValue={module.title} autoFocus required className="flex-1 text-sm border border-gray-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-blue-500" />
                     <button type="submit" className="text-blue-600 hover:text-blue-800 px-3 py-1.5 text-xs font-medium">Save</button>
-                    <button type="button" onClick={() => setEditingModuleId(null)} className="text-gray-400 hover:text-gray-600 p-1.5 rounded-lg hover:bg-gray-100"><X size={14} /></button>
+                    <button type="button" onClick={() => setEditingModuleId(null)} aria-label="Cancel" className="text-gray-500 hover:text-gray-700 p-1.5 rounded-lg hover:bg-gray-100"><X size={14} /></button>
                   </fetcher.Form>
                 ) : (
                   <>
                     <span className="flex-1 text-sm font-semibold text-gray-900">{module.title}</span>
-                    <span className="text-xs text-gray-400">{itemCount} item{itemCount !== 1 ? "s" : ""}</span>
-                    <button onClick={() => setEditingModuleId(module.id)} className="text-gray-400 hover:text-gray-600 p-1.5 rounded-lg hover:bg-gray-100">
+                    <span className="text-xs text-gray-500">{itemCount} item{itemCount !== 1 ? "s" : ""}</span>
+                    <button onClick={() => setEditingModuleId(module.id)} aria-label={`Rename ${module.title}`} className="text-gray-500 hover:text-gray-700 p-1.5 rounded-lg hover:bg-gray-100">
                       <Edit3 size={13} />
                     </button>
                     <fetcher.Form method="post" className="inline">
                       <input type="hidden" name="intent" value="delete_module" />
                       <input type="hidden" name="id" value={module.id} />
-                      <button type="submit" onClick={(e) => { if (!confirm("Delete this topic and all its content?")) e.preventDefault(); }} className="text-red-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50">
+                      <button type="submit" onClick={(e) => { if (!confirm("Delete this topic and all its content?")) e.preventDefault(); }} aria-label={`Delete ${module.title}`} className="text-red-600 hover:text-red-700 p-1.5 rounded-lg hover:bg-red-50">
                         <Trash2 size={13} />
                       </button>
                     </fetcher.Form>
@@ -2570,21 +2581,21 @@ function CurriculumStep({ course, fetcher }: { course: any; fetcher: any }) {
                             ${isDragOver ? "border-t-2 border-blue-500" : ""}
                           `}
                         >
-                          <GripVertical size={14} className="text-gray-400 shrink-0 cursor-grab active:cursor-grabbing" />
-                          <span className="text-xs text-gray-300 w-5 text-right shrink-0">{idx + 1}</span>
+                          <GripVertical size={14} className="text-gray-500 shrink-0 cursor-grab active:cursor-grabbing" />
+                          <span className="text-xs text-gray-500 w-5 text-right shrink-0">{idx + 1}</span>
                           <div className={`shrink-0 w-6 h-6 rounded flex items-center justify-center text-[10px] ${cfg.color}`}>
                             <Icon size={12} />
                           </div>
                           <span className="flex-1 text-sm text-gray-800">{lesson.title}</span>
-                          {lesson.duration && <span className="text-xs text-gray-400 shrink-0">{Math.floor(lesson.duration / 60)}m</span>}
-                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                            <button onClick={() => setLessonModal({ moduleId: module.id, moduleName: module.title, lesson })} className="text-gray-400 hover:text-gray-600 p-1.5 rounded-lg hover:bg-gray-100">
+                          {lesson.duration && <span className="text-xs text-gray-500 shrink-0">{Math.floor(lesson.duration / 60)}m</span>}
+                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity">
+                            <button onClick={() => setLessonModal({ moduleId: module.id, moduleName: module.title, lesson })} aria-label={`Edit ${lesson.title}`} className="text-gray-500 hover:text-gray-700 p-1.5 rounded-lg hover:bg-gray-100">
                               <Edit3 size={13} />
                             </button>
                             <fetcher.Form method="post" className="inline">
                               <input type="hidden" name="intent" value="delete_lesson" />
                               <input type="hidden" name="id" value={lesson.id} />
-                              <button type="submit" onClick={(e) => { if (!confirm("Delete this lesson?")) e.preventDefault(); }} className="text-red-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50">
+                              <button type="submit" onClick={(e) => { if (!confirm("Delete this lesson?")) e.preventDefault(); }} aria-label={`Delete ${lesson.title}`} className="text-red-600 hover:text-red-700 p-1.5 rounded-lg hover:bg-red-50">
                                 <Trash2 size={13} />
                               </button>
                             </fetcher.Form>
@@ -2600,15 +2611,15 @@ function CurriculumStep({ course, fetcher }: { course: any; fetcher: any }) {
                           <HelpCircle size={12} className="text-amber-600" />
                         </div>
                         <span className="flex-1 text-sm text-gray-800">{quiz.title}</span>
-                        <span className="text-[10px] text-amber-600 bg-amber-50 px-2 py-0.5 rounded font-medium">{quiz.questions.length} questions</span>
-                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <button onClick={() => setQuizModal({ moduleId: module.id, moduleName: module.title, quiz })} className="text-gray-400 hover:text-gray-600 p-1.5 rounded-lg hover:bg-gray-100">
+                        <span className="text-[10px] text-amber-700 bg-amber-50 px-2 py-0.5 rounded font-medium">{quiz.questions.length} {quiz.questions.length === 1 ? "question" : "questions"}</span>
+                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100 transition-opacity">
+                          <button onClick={() => setQuizModal({ moduleId: module.id, moduleName: module.title, quiz })} aria-label={`Edit ${quiz.title}`} className="text-gray-500 hover:text-gray-700 p-1.5 rounded-lg hover:bg-gray-100">
                             <Edit3 size={13} />
                           </button>
                           <fetcher.Form method="post" className="inline">
                             <input type="hidden" name="intent" value="delete_quiz" />
                             <input type="hidden" name="id" value={quiz.id} />
-                            <button type="submit" onClick={(e) => { if (!confirm("Delete this quiz?")) e.preventDefault(); }} className="text-red-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50">
+                            <button type="submit" onClick={(e) => { if (!confirm("Delete this quiz?")) e.preventDefault(); }} aria-label={`Delete ${quiz.title}`} className="text-red-600 hover:text-red-700 p-1.5 rounded-lg hover:bg-red-50">
                               <Trash2 size={13} />
                             </button>
                           </fetcher.Form>
@@ -2643,10 +2654,10 @@ function CurriculumStep({ course, fetcher }: { course: any; fetcher: any }) {
           {showAddModule ? (
             <fetcher.Form method="post" className="flex items-center gap-3 px-4 py-3" onSubmit={() => { setShowAddModule(false); }}>
               <input type="hidden" name="intent" value="create_module" />
-              <BookOpen size={16} className="text-gray-400 shrink-0" />
-              <input type="text" name="title" autoFocus required placeholder="Topic title…" className="flex-1 text-sm border border-gray-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-blue-500" />
+              <BookOpen size={16} className="text-gray-500 shrink-0" />
+              <input type="text" name="title" aria-label="Topic title" autoFocus required placeholder="Topic title…" className="flex-1 text-sm border border-gray-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-blue-500" />
               <button type="submit" className="bg-blue-600 text-white px-3 py-1.5 rounded-lg text-xs font-medium hover:bg-blue-700">Add</button>
-              <button type="button" onClick={() => setShowAddModule(false)} className="text-gray-400 hover:text-gray-600"><X size={16} /></button>
+              <button type="button" onClick={() => setShowAddModule(false)} aria-label="Cancel" className="text-gray-500 hover:text-gray-700"><X size={16} /></button>
             </fetcher.Form>
           ) : (
             <button onClick={() => setShowAddModule(true)} className="w-full flex items-center gap-2 px-4 py-4 text-sm text-blue-600 hover:text-blue-800 hover:bg-blue-50 transition-colors font-medium">
@@ -2658,7 +2669,7 @@ function CurriculumStep({ course, fetcher }: { course: any; fetcher: any }) {
 
         {/* Empty state */}
         {localModules.length === 0 && !showAddModule && (
-          <div className="text-center py-16 text-gray-400">
+          <div className="text-center py-16 text-gray-500">
             <div className="w-32 h-32 mx-auto mb-4 opacity-60">
               <svg viewBox="0 0 200 200" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <circle cx="100" cy="90" r="50" fill="#e8f0fe" />
@@ -2668,7 +2679,7 @@ function CurriculumStep({ course, fetcher }: { course: any; fetcher: any }) {
               </svg>
             </div>
             <p className="font-medium text-gray-500 text-sm">Start building your course!</p>
-            <p className="text-xs text-gray-400 mt-1">Add Topics, Lessons, and Quizzes to get started.</p>
+            <p className="text-xs text-gray-500 mt-1">Add Topics, Lessons, and Quizzes to get started.</p>
           </div>
         )}
       </div>
@@ -2759,7 +2770,7 @@ function ResourcesPanel({
         <div className="flex items-center gap-2">
           <Paperclip size={17} className="text-gray-500" />
           <h2 className="font-semibold text-gray-900">Resources</h2>
-          <span className="text-xs text-gray-400">({resources.length})</span>
+          <span className="text-xs text-gray-500">({resources.length})</span>
         </div>
         {!adding && (
           <button
@@ -2791,7 +2802,7 @@ function ResourcesPanel({
         <div className="px-5 py-10 text-center">
           <Paperclip size={26} className="mx-auto text-gray-300 mb-2" />
           <p className="text-sm text-gray-500">No resources yet.</p>
-          <p className="text-xs text-gray-400 mt-1">
+          <p className="text-xs text-gray-500 mt-1">
             The Resources link stays hidden for learners until you add one.
           </p>
         </div>
@@ -2894,10 +2905,10 @@ function ResourceForm({
 
       {kind === "FILE" ? (
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1.5">
+          <p className="block text-sm font-medium text-gray-700 mb-1.5">
             File{" "}
             <span className="font-normal text-gray-500">(max {formatLimit(MAX_DOCUMENT_BYTES)})</span>
-          </label>
+          </p>
           <div className="flex items-center gap-3">
             <label className="inline-flex items-center gap-2 text-sm border border-gray-300 bg-white hover:bg-gray-50 px-3 py-2 rounded-lg cursor-pointer transition-colors">
               {uploading ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
@@ -2913,26 +2924,27 @@ function ResourceForm({
             {fileName && !uploading && (
               <span className="text-sm text-gray-700 truncate">
                 {fileName}{" "}
-                <span className="text-gray-400">{formatBytes(Number(fileSize) || null)}</span>
+                <span className="text-gray-500">{formatBytes(Number(fileSize) || null)}</span>
               </span>
             )}
           </div>
-          <p className="text-[11px] text-gray-400 mt-1">
+          <p className="text-[11px] text-gray-500 mt-1">
             PDF, Word, Excel, PowerPoint, TXT, CSV, ZIP — up to {formatLimit(MAX_DOCUMENT_BYTES)}.
           </p>
           {uploadError && <p className="text-xs text-red-600 mt-1">{uploadError}</p>}
         </div>
       ) : (
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1.5">Link</label>
+          <label htmlFor="resource-link" className="block text-sm font-medium text-gray-700 mb-1.5">Link</label>
           <input
+            id="resource-link"
             type="url"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="https://www.youtube.com/watch?v=… or any URL"
             className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
           />
-          <p className="text-[11px] text-gray-400 mt-1">
+          <p className="text-[11px] text-gray-500 mt-1">
             YouTube and Vimeo play inside the drawer. Note: an external link is served by that
             site, so it cannot be licence-checked the way an uploaded file is.
           </p>
@@ -2940,22 +2952,22 @@ function ResourceForm({
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1.5">Title</label>
+        <label className="block text-sm font-medium text-gray-700">
+          Title
           <input
             name="title"
             defaultValue={existing?.title ?? ""}
             required
             placeholder="Module 1 Worksheet"
-            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
+            className="mt-1.5 w-full font-normal text-gray-900 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
           />
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1.5">Show with</label>
+        </label>
+        <label className="block text-sm font-medium text-gray-700">
+          Show with
           <select
             name="lessonId"
             defaultValue={existing?.lessonId ?? ""}
-            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:border-blue-500"
+            className="mt-1.5 w-full font-normal text-gray-900 border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:border-blue-500"
           >
             <option value="">The whole course</option>
             {lessons.map((l) => (
@@ -2964,20 +2976,18 @@ function ResourceForm({
               </option>
             ))}
           </select>
-        </div>
+        </label>
       </div>
 
-      <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1.5">
-          Description (optional)
-        </label>
+      <label className="block text-sm font-medium text-gray-700">
+        Description (optional)
         <input
           name="description"
           defaultValue={existing?.description ?? ""}
           placeholder="What is it for?"
-          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
+          className="mt-1.5 w-full font-normal text-gray-900 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
         />
-      </div>
+      </label>
 
       <div className="flex justify-end gap-2">
         <button
@@ -3033,7 +3043,7 @@ function ResourceRow({
 
   return (
     <li className={`flex items-center gap-3 px-5 py-3 ${r.isActive ? "" : "bg-gray-50"}`}>
-      <span className="text-xs text-gray-400 w-4 text-right shrink-0">{i + 1}</span>
+      <span className="text-xs text-gray-500 w-4 text-right shrink-0">{i + 1}</span>
       <div
         className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
           r.kind === "LINK" ? "bg-purple-50 text-purple-600" : "bg-blue-50 text-blue-600"
@@ -3048,12 +3058,12 @@ function ResourceRow({
         >
           {r.title}
           {!r.isActive && (
-            <span className="ml-2 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+            <span className="ml-2 text-[10px] font-semibold uppercase tracking-wider text-gray-500">
               hidden
             </span>
           )}
         </p>
-        <p className="text-xs text-gray-400 truncate">
+        <p className="text-xs text-gray-500 truncate">
           {lesson ? `${lesson.module} › ${lesson.title}` : "Whole course"}
           {r.fileName ? ` · ${r.fileName}` : ""}
           {r.fileSize ? ` · ${formatBytes(r.fileSize)}` : ""}
@@ -3069,7 +3079,7 @@ function ResourceRow({
           value="up"
           disabled={i === 0}
           title="Move up"
-          className="p-1.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-30 disabled:hover:bg-transparent"
+          className="p-1.5 rounded text-gray-500 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-30 disabled:hover:bg-transparent"
         >
           <ChevronUp size={14} />
         </button>
@@ -3079,7 +3089,7 @@ function ResourceRow({
           value="down"
           disabled={i === total - 1}
           title="Move down"
-          className="p-1.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-30 disabled:hover:bg-transparent"
+          className="p-1.5 rounded text-gray-500 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-30 disabled:hover:bg-transparent"
         >
           <ChevronDown size={14} />
         </button>
@@ -3089,7 +3099,7 @@ function ResourceRow({
         type="button"
         onClick={() => setEditing(true)}
         title="Edit"
-        className="p-1.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100 shrink-0"
+        className="p-1.5 rounded text-gray-500 hover:text-gray-700 hover:bg-gray-100 shrink-0"
       >
         <Edit3 size={14} />
       </button>
@@ -3100,7 +3110,7 @@ function ResourceRow({
         <button
           type="submit"
           title={r.isActive ? "Hide from learners" : "Show to learners"}
-          className="p-1.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+          className="p-1.5 rounded text-gray-500 hover:text-gray-700 hover:bg-gray-100"
         >
           {r.isActive ? <Eye size={14} /> : <EyeOff size={14} />}
         </button>
@@ -3115,7 +3125,7 @@ function ResourceRow({
           onClick={(e) => {
             if (!confirm(`Delete "${r.title}"?`)) e.preventDefault();
           }}
-          className="p-1.5 rounded text-red-400 hover:text-red-600 hover:bg-red-50"
+          className="p-1.5 rounded text-red-600 hover:text-red-700 hover:bg-red-50"
         >
           <Trash2 size={14} />
         </button>
@@ -3139,7 +3149,7 @@ function GlossaryPanel({ glossary }: { glossary: any[] }) {
       <div className="flex items-center gap-2 px-5 py-4 border-b border-gray-200">
         <BookMarked size={17} className="text-gray-500" />
         <h2 className="font-semibold text-gray-900">Glossary</h2>
-        <span className="text-xs text-gray-400">({glossary.length})</span>
+        <span className="text-xs text-gray-500">({glossary.length})</span>
       </div>
 
       <p className="px-5 pt-3 text-xs text-gray-500">
@@ -3162,12 +3172,14 @@ function GlossaryPanel({ glossary }: { glossary: any[] }) {
         <input
           name="term"
           required
+          aria-label="Term"
           placeholder="Term (e.g. Margin Account)"
           className="sm:w-64 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
         />
         <input
           name="definition"
           required
+          aria-label="Definition"
           placeholder="Definition"
           className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
         />
@@ -3207,17 +3219,24 @@ function GlossaryRow({ t }: { t: any }) {
   if (editing) {
     return (
       <li className="px-5 py-3 bg-gray-50">
+        {fetcher.data?.error && (
+          <p role="alert" className="mb-3 flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 rounded-lg px-3 py-2 text-sm">
+            <AlertCircle size={14} className="shrink-0" /> {fetcher.data.error}
+          </p>
+        )}
         <fetcher.Form method="post" className="flex flex-col sm:flex-row gap-3">
           <input type="hidden" name="intent" value="update_term" />
           <input type="hidden" name="id" value={t.id} />
           <input
             name="term"
+            aria-label="Term"
             defaultValue={t.term}
             required
             className="sm:w-64 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
           />
           <input
             name="definition"
+            aria-label="Definition"
             defaultValue={t.definition}
             required
             className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
@@ -3252,7 +3271,7 @@ function GlossaryRow({ t }: { t: any }) {
         type="button"
         onClick={() => setEditing(true)}
         title="Edit"
-        className="p-1.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100 shrink-0"
+        className="p-1.5 rounded text-gray-500 hover:text-gray-700 hover:bg-gray-100 shrink-0"
       >
         <Edit3 size={14} />
       </button>
@@ -3265,7 +3284,7 @@ function GlossaryRow({ t }: { t: any }) {
           onClick={(e) => {
             if (!confirm(`Delete "${t.term}"?`)) e.preventDefault();
           }}
-          className="p-1.5 rounded text-red-400 hover:text-red-600 hover:bg-red-50"
+          className="p-1.5 rounded text-red-600 hover:text-red-700 hover:bg-red-50"
         >
           <Trash2 size={14} />
         </button>
@@ -3276,7 +3295,9 @@ function GlossaryRow({ t }: { t: any }) {
 
 // ── Step 3: Additional ────────────────────────────────────────────────────────
 
-function AdditionalStep({ course, fetcher }: { course: any; fetcher: any }) {
+function AdditionalStep({ course }: { course: any }) {
+  const fetcher = useFetcher<{ success?: boolean }>();
+  useSavedToast(fetcher);
   // Derived from lesson durations - there is no separate stored value.
   const totalSeconds = (course.modules ?? [])
     .flatMap((m: any) => m.lessons ?? [])
@@ -3295,8 +3316,8 @@ function AdditionalStep({ course, fetcher }: { course: any; fetcher: any }) {
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1.5">What Will I Learn?</label>
-          <textarea
+          <label htmlFor="course-whatYouLearn" className="block text-sm font-medium text-gray-700 mb-1.5">What Will I Learn?</label>
+          <textarea id="course-whatYouLearn"
             name="whatYouLearn"
             defaultValue={course.whatYouLearn || ""}
             rows={4}
@@ -3306,8 +3327,8 @@ function AdditionalStep({ course, fetcher }: { course: any; fetcher: any }) {
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1.5">Target Audience</label>
-          <textarea
+          <label htmlFor="course-targetAudience" className="block text-sm font-medium text-gray-700 mb-1.5">Target Audience</label>
+          <textarea id="course-targetAudience"
             name="targetAudience"
             defaultValue={course.targetAudience || ""}
             rows={3}
@@ -3317,16 +3338,16 @@ function AdditionalStep({ course, fetcher }: { course: any; fetcher: any }) {
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-2">Total Course Duration</label>
+          <p className="block text-sm font-medium text-gray-700 mb-2">Total Course Duration</p>
           <div className="flex gap-3 items-center">
             <span className="text-sm font-semibold text-gray-900">{totalHours} hour(s) {totalMins} min(s)</span>
           </div>
-          <p className="text-xs text-gray-400 mt-1">Calculated from the duration of each lesson in the curriculum.</p>
+          <p className="text-xs text-gray-500 mt-1">Calculated from the duration of each lesson in the curriculum.</p>
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1.5">Materials Included</label>
-          <textarea
+          <label htmlFor="course-materialsIncluded" className="block text-sm font-medium text-gray-700 mb-1.5">Materials Included</label>
+          <textarea id="course-materialsIncluded"
             name="materialsIncluded"
             defaultValue={course.materialsIncluded || ""}
             rows={4}
@@ -3336,8 +3357,8 @@ function AdditionalStep({ course, fetcher }: { course: any; fetcher: any }) {
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1.5">Requirements/Instructions</label>
-          <textarea
+          <label htmlFor="course-requirements" className="block text-sm font-medium text-gray-700 mb-1.5">Requirements/Instructions</label>
+          <textarea id="course-requirements"
             name="requirements"
             defaultValue={course.requirements || ""}
             rows={4}
@@ -3375,10 +3396,10 @@ export default function CourseBuilder() {
   ] as const;
 
   return (
-    <div className="min-h-screen bg-brand-beige -m-6 flex flex-col">
+    <div className="min-h-screen bg-brand-beige -m-4 sm:-m-6 flex flex-col">
       {/* ── Top bar ──────────────────────────────────────────────────────────── */}
-      <header className="bg-white border-b border-gray-200 px-6 py-3 flex items-center gap-4 shrink-0 sticky top-0 z-20">
-        <Link to="/courses" className="text-gray-400 hover:text-gray-600 transition-colors">
+      <header className="bg-white border-b border-gray-200 px-4 sm:px-6 py-3 flex flex-wrap items-center gap-4 shrink-0 lg:sticky top-14 z-20">
+        <Link to="/courses" aria-label="Back to courses" className="text-gray-500 hover:text-gray-700 transition-colors">
           <ArrowLeft size={18} />
         </Link>
 
@@ -3389,11 +3410,12 @@ export default function CourseBuilder() {
         <div className="w-px h-5 bg-gray-200 mx-1" />
 
         {/* Step indicators */}
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           {STEPS.map(({ num, label }, i) => (
             <div key={num} className="flex items-center gap-1">
               <button
                 onClick={() => setActiveStep(num)}
+                aria-current={activeStep === num ? "step" : undefined}
                 className="flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-gray-50 transition-colors"
               >
                 <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 transition-colors ${
@@ -3401,7 +3423,7 @@ export default function CourseBuilder() {
                     ? "bg-blue-600 text-white"
                     : activeStep > num
                     ? "bg-blue-100 text-blue-600"
-                    : "border-2 border-gray-300 text-gray-400"
+                    : "border-2 border-gray-300 text-gray-500"
                 }`}>
                   {num}
                 </div>
@@ -3435,6 +3457,7 @@ export default function CourseBuilder() {
             <input type="hidden" name="status" value={isPublished ? "DRAFT" : "PUBLISHED"} />
             <button
               type="submit"
+              onClick={(e) => { if (e.detail > 1) e.preventDefault(); }}
               className={`flex items-center gap-1.5 text-sm font-semibold px-4 py-1.5 rounded-lg transition-colors ${
                 isPublished
                   ? "bg-gray-200 text-gray-700 hover:bg-gray-300"
@@ -3448,13 +3471,12 @@ export default function CourseBuilder() {
       </header>
 
       {/* ── Body ─────────────────────────────────────────────────────────────── */}
-      <main className="flex-1 p-6 overflow-y-auto">
-        {activeStep === 1 && <BasicsStep course={course} />}
-        {activeStep === 2 && <CurriculumStep course={course} fetcher={fetcher} />}
-        {activeStep === 3 && <AdditionalStep course={course} fetcher={fetcher} />}
-        {activeStep === 4 && (
-          <ResourcesStep course={course} resources={resources} glossary={glossary} />
-        )}
+      <main className="flex-1 p-4 sm:p-6 overflow-y-auto">
+        {/* All steps stay in place, so moving between them loses nothing that was typed. */}
+        <div hidden={activeStep !== 1}><BasicsStep course={course} /></div>
+        <div hidden={activeStep !== 2}><CurriculumStep course={course} fetcher={fetcher} /></div>
+        <div hidden={activeStep !== 3}><AdditionalStep course={course} /></div>
+        <div hidden={activeStep !== 4}><ResourcesStep course={course} resources={resources} glossary={glossary} /></div>
       </main>
 
       {/* ── Footer nav ───────────────────────────────────────────────────────── */}
@@ -3466,7 +3488,7 @@ export default function CourseBuilder() {
         >
           <ChevronRight size={16} className="rotate-180" /> Back
         </button>
-        <span className="text-xs text-gray-400">Step {activeStep} of 4</span>
+        <span className="text-xs text-gray-500">Step {activeStep} of 4</span>
         <button
           onClick={() => setActiveStep((v) => Math.min(4, v + 1) as 1 | 2 | 3 | 4)}
           disabled={activeStep === 4}

@@ -21,11 +21,9 @@ import { sendNewDeviceCodeEmail } from "./email.server";
 
 export type SignInUser = { id: string; email: string; role: string; mfaEnabledAt: Date | null };
 
-/** Where a role lands after signing in. */
+/** Where a role lands after signing in. /student sends a manager without courses of their own on to /org. */
 export function landingFor(role: string): string {
-  if (role === "ADMIN") return "/";
-  if (role === "CORPORATE") return "/org";
-  return "/student";
+  return role === "ADMIN" ? "/" : "/student";
 }
 
 /** The second step this sign-in still needs, or null. */

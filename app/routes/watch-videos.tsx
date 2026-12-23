@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { data, useFetcher, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { prisma } from "../utils/db.server";
@@ -90,7 +91,7 @@ export async function action({ request }: ActionFunctionArgs) {
     await prisma.watchVideo.create({
       data: { videoId, title, order: (last?.order ?? -1) + 1 },
     });
-    return data({ success: `Added "${title}".` });
+    return data({ success: `Added "${title}".`, added: true });
   }
 
   const id = String(formData.get("id") || "");
@@ -151,13 +152,18 @@ export async function action({ request }: ActionFunctionArgs) {
   return data({ error: "Unknown action." }, { status: 400 });
 }
 
-type Result = { error?: string; success?: string };
+type Result = { error?: string; success?: string; added?: boolean };
 
 export default function WatchVideosPage() {
   const { videos, tableReady, latest, channelUrl } = useLoaderData<typeof loader>();
   const fetcher = useFetcher<Result>();
   const result = fetcher.data;
   const busy = fetcher.state !== "idle";
+  // An added video leaves the form empty for the next one.
+  const addForm = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (result?.added) addForm.current?.reset();
+  }, [result]);
   const activeCount = videos.filter((v) => v.isActive).length;
 
   return (
@@ -165,11 +171,11 @@ export default function WatchVideosPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-900 flex items-center gap-2">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-brand-navy flex items-center gap-2">
             <Youtube size={22} className="text-red-600" />
             Watch &amp; Learn
           </h1>
-          <p className="text-sm text-gray-500 mt-1">
+          <p className="text-sm text-gray-600 mt-1">
             Videos shown in the &ldquo;Watch &amp; Learn&rdquo; strip on the student dashboard.
           </p>
         </div>
@@ -210,18 +216,20 @@ export default function WatchVideosPage() {
       {/* Add form */}
       <div className="bg-white rounded-xl border border-gray-200 p-5">
         <h2 className="text-sm font-semibold text-gray-900 mb-3">Add a video</h2>
-        <fetcher.Form method="post" className="flex flex-col sm:flex-row gap-3">
+        <fetcher.Form ref={addForm} method="post" className="flex flex-col lg:flex-row gap-3">
           <input type="hidden" name="intent" value="add" />
           <input
             name="url"
             required
+            aria-label="YouTube link"
             placeholder="https://www.youtube.com/watch?v=… (or a share / embed link)"
-            className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
+            className="lg:flex-1 min-w-0 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
           />
           <input
             name="title"
+            aria-label="Title (optional)"
             placeholder="Title (optional — fetched from YouTube)"
-            className="sm:w-72 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
+            className="lg:w-72 min-w-0 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
           />
           <button
             type="submit"
@@ -231,7 +239,7 @@ export default function WatchVideosPage() {
             {busy ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />} Add
           </button>
         </fetcher.Form>
-        <p className="text-[11px] text-gray-400 mt-2">
+        <p className="text-[11px] text-gray-500 mt-2">
           Accepts youtube.com/watch, youtu.be, /embed, /shorts, a full &lt;iframe&gt; snippet, or a bare video id.
         </p>
       </div>
@@ -274,7 +282,7 @@ export default function WatchVideosPage() {
                 key={v.id}
                 className={`flex items-center gap-4 px-4 sm:px-5 py-3 ${v.isActive ? "" : "bg-gray-50"}`}
               >
-                <span className="text-xs text-gray-400 w-5 text-right shrink-0">{i + 1}</span>
+                <span className="text-xs text-gray-500 w-5 text-right shrink-0">{i + 1}</span>
                 <img
                   src={`https://i.ytimg.com/vi/${v.videoId}/default.jpg`}
                   alt=""
@@ -288,12 +296,12 @@ export default function WatchVideosPage() {
                     href={`https://www.youtube.com/watch?v=${v.videoId}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-xs text-gray-400 hover:text-blue-600 font-mono"
+                    className="text-xs text-gray-500 hover:text-blue-600 font-mono"
                   >
                     {v.videoId} <ExternalLink size={10} className="inline" />
                   </a>
                   {!v.isActive && (
-                    <span className="ml-2 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                    <span className="ml-2 text-[10px] font-semibold uppercase tracking-wider text-gray-500">
                       hidden
                     </span>
                   )}
@@ -309,7 +317,7 @@ export default function WatchVideosPage() {
                     value="up"
                     disabled={i === 0}
                     title="Move up"
-                    className="p-1.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-30 disabled:hover:bg-transparent"
+                    className="p-1.5 rounded text-gray-500 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-30 disabled:hover:bg-transparent"
                   >
                     <ChevronUp size={15} />
                   </button>
@@ -319,7 +327,7 @@ export default function WatchVideosPage() {
                     value="down"
                     disabled={i === videos.length - 1}
                     title="Move down"
-                    className="p-1.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-30 disabled:hover:bg-transparent"
+                    className="p-1.5 rounded text-gray-500 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-30 disabled:hover:bg-transparent"
                   >
                     <ChevronDown size={15} />
                   </button>
@@ -332,7 +340,7 @@ export default function WatchVideosPage() {
                   <button
                     type="submit"
                     title={v.isActive ? "Hide from dashboard" : "Show on dashboard"}
-                    className="p-1.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+                    className="p-1.5 rounded text-gray-500 hover:text-gray-700 hover:bg-gray-100"
                   >
                     {v.isActive ? <Eye size={15} /> : <EyeOff size={15} />}
                   </button>
@@ -348,7 +356,7 @@ export default function WatchVideosPage() {
                     onClick={(e) => {
                       if (!confirm(`Remove "${v.title}" from Watch & Learn?`)) e.preventDefault();
                     }}
-                    className="p-1.5 rounded text-red-400 hover:text-red-600 hover:bg-red-50"
+                    className="p-1.5 rounded text-red-600 hover:text-red-700 hover:bg-red-50"
                   >
                     <Trash2 size={15} />
                   </button>

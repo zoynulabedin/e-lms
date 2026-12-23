@@ -41,6 +41,8 @@ export const REVOKE_REASON = {
   REFUND: "REFUND",
   CANCELLED: "CANCELLED",
   USER_DELETED: "USER_DELETED",
+  // Access withdrawn by the organization's own manager at /org.
+  ORG_MANAGER: "ORG_MANAGER",
   // Suspended while a Shopify chargeback is open; restored if the shop wins.
   DISPUTE: "DISPUTE",
 } as const;
@@ -58,6 +60,8 @@ export function revokeReasonLabel(reason: string | null | undefined): string {
       return "Order cancelled in Shopify";
     case REVOKE_REASON.USER_DELETED:
       return "Account deleted";
+    case REVOKE_REASON.ORG_MANAGER:
+      return "Removed by the organization";
     case REVOKE_REASON.DISPUTE:
       return "Payment disputed (chargeback)";
     default:
@@ -79,3 +83,17 @@ export function isMoneyRevocation(reason: string | null | undefined): boolean {
 export function isPaymentRevocation(reason: string | null | undefined): boolean {
   return isMoneyRevocation(reason) || reason === REVOKE_REASON.DISPUTE;
 }
+
+/** Chargebacks that hold the order's money back (not won): the keys are suspended. */
+export const OPEN_CHARGEBACK = { kind: "chargeback", OR: [{ status: null }, { status: { not: "won" } }] };
+
+/** Of those, the ones still to be decided: the shop can answer them in Shopify. */
+export const PENDING_CHARGEBACK = { kind: "chargeback", OR: [{ status: null }, { status: { in: ["needs_response", "under_review"] } }] };
+
+export function chargebackLabel(status: string | null): string {
+  return `Chargeback ${(status ?? "open").replace(/_/g, " ")}`;
+}
+
+/** Asked before an order with unissued items is taken off the list. */
+export const resolveQuestion = (orderName: string | null) =>
+  `Mark ${orderName ?? "this order"} as resolved? Do this once its missing keys are issued on the License Keys page, or when nothing is owed.`;

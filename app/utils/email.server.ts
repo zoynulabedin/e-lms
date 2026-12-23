@@ -22,7 +22,14 @@ async function send(label: string, payload: Parameters<Resend["emails"]["send"]>
     return { ok: false, error: "Email is not configured (RESEND_API_KEY missing)." };
   }
   try {
-    const { data, error } = await client.emails.send(payload);
+    let { data, error, headers } = await client.emails.send(payload);
+    // Resend takes 10 requests a second for the whole account. A long list of
+    // invitations can be faster than that, so wait and send again.
+    for (let retry = 0; error?.name === "rate_limit_exceeded" && retry < 5; retry++) {
+      const seconds = Math.min(Number(headers?.["retry-after"]) || 1, 5);
+      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+      ({ data, error, headers } = await client.emails.send(payload));
+    }
     if (error) {
       console.error(`[email] ${label} failed:`, error);
       return { ok: false, error: error.message ?? String(error) };
@@ -582,9 +589,11 @@ function keyRows(keys: Array<{ key: string; courseTitle: string }>): string {
   return `<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e5e7eb;border-radius:8px;border-collapse:separate;margin:8px 0 4px;">${keys
     .map(
       (k) => `<tr>
-        <td style="padding:10px 12px;border-bottom:1px solid #e5e7eb;font-size:14px;color:#111827;">${esc(k.courseTitle)}</td>
-        <td style="padding:10px 12px;border-bottom:1px solid #e5e7eb;font-family:monospace;font-size:14px;font-weight:700;color:#1D375F;">${esc(k.key)}</td>
-        <td style="padding:10px 12px;border-bottom:1px solid #e5e7eb;text-align:right;"><a href="${esc(redeemUrlFor(k.key))}" style="color:#1D375F;font-weight:600;font-size:13px;">Activate &rarr;</a></td>
+        <td style="padding:10px 12px;border-bottom:1px solid #e5e7eb;font-size:14px;color:#111827;">
+          ${esc(k.courseTitle)}<br/>
+          <span style="margin-right:16px;font-family:monospace;font-weight:700;color:#1D375F;white-space:nowrap;">${esc(k.key)}</span>
+          <a href="${esc(redeemUrlFor(k.key))}" style="color:#1D375F;font-weight:600;font-size:13px;white-space:nowrap;">Activate &rarr;</a>
+        </td>
       </tr>`,
     )
     .join("")}</table>`;
@@ -658,59 +667,76 @@ export async function sendOrgSeatsEmail({
   seats,
   keys,
   setPasswordToken,
+  managesOther,
 }: {
   to: string;
   orgName: string;
   seats: Array<{ courseTitle: string; count: number }>;
   keys: Array<{ key: string; courseTitle: string }>;
-  /** Present when the manager account was just created: a 7-day set-password link. */
+  /** Present while nobody has signed in to the manager account: a 7-day set-password link. */
   setPasswordToken: string | null;
+  /** The organization this account manages instead: its portal does not have these seats. */
+  managesOther: string | null;
 }): Promise<EmailResult> {
-  const setPassword = setPasswordToken
-    ? `<p style="margin:0 0 4px;"><strong>Step 1:</strong> set the password for your manager account (link valid for 7 days):</p>
-       ${button(`${APP_URL}/auth/reset-password?token=${encodeURIComponent(setPasswordToken)}`, "Set my password")}
-       <p style="margin:0 0 4px;"><strong>Step 2:</strong> invite your learners:</p>`
-    : `<p style="margin:0 0 4px;">Sign in with this email address to invite your learners and see how many seats are left:</p>`;
+  const setPassword = setPasswordToken && button(`${APP_URL}/auth/reset-password?token=${encodeURIComponent(setPasswordToken)}`, "Set my password");
+  const portal = button(`${APP_URL}/org`, "Manage licenses & invite learners");
+  const sameName = managesOther?.trim().toLowerCase() === orgName.trim().toLowerCase();
+  const manage = managesOther
+    ? `<p style="margin:0 0 4px;">${sameName
+        ? "Your account already manages an organization with this name, but the order was saved as a separate record, so these licenses are not in your portal yet. Reply to this email and we will combine the two."
+        : `Your account already manages <strong>${esc(managesOther)}</strong>, so these licenses are not in your portal yet. If both are the same organization, reply to this email and we will combine them.`}</p>
+       ${setPassword ? `<p style="margin:12px 0 4px;">Your account has no password yet. Set one here (link valid for 7 days):</p>${setPassword}` : ""}`
+    : setPassword
+      ? `<p style="margin:0 0 4px;"><strong>Step 1:</strong> set the password for your manager account (link valid for 7 days):</p>
+       ${setPassword}
+       <p style="margin:0 0 4px;"><strong>Step 2:</strong> invite your learners:</p>
+       ${portal}`
+      : `<p style="margin:0 0 4px;">Sign in with this email address to invite your learners and see how many licenses are left:</p>
+       ${portal}`;
   return send("organization seats email", {
     from: FROM,
     to: [to],
     replyTo: REPLY_TO,
-    subject: `Your seats for ${orgName} are ready`,
+    subject: `Your licenses for ${orgName} are ready`,
     html: card(
-      "Your Seats Are Ready",
-      `<p style="margin:0 0 12px;">Thank you for your order! These seats were added to <strong>${esc(orgName)}</strong>:</p>
+      "Your Licenses Are Ready",
+      `<p style="margin:0 0 12px;">Thank you for your order! These licenses were added to <strong>${esc(orgName)}</strong>:</p>
        <ul style="margin:0 0 16px;padding-left:20px;">${seats.map((s) => `<li>${s.count} &times; <strong>${esc(s.courseTitle)}</strong></li>`).join("")}</ul>
-       ${setPassword}
-       ${button(`${APP_URL}/org`, "Manage seats & invite learners")}
-       <p style="margin:18px 0 4px;font-size:13px;color:#6b7280;">You can also hand these keys out yourself; each key unlocks the course for one learner:</p>
+       ${manage}
+       <p style="margin:18px 0 4px;font-size:13px;color:#6b7280;">${managesOther ? "Until then, you can" : "You can also"} hand these keys out yourself; each key unlocks the course for one learner:</p>
        ${keyRows(keys)}`,
     ),
   });
 }
 
-/** To a learner an organization assigned a seat to. */
+/** To a learner an organization assigned a seat to; once accepted, a reminder where the course is. */
 export async function sendSeatInvitationEmail({
   to,
   orgName,
   courseTitle,
   licenseKey,
+  accepted,
 }: {
   to: string;
   orgName: string;
   courseTitle: string;
   licenseKey: string;
+  accepted?: boolean;
 }): Promise<EmailResult> {
   return send("seat invitation email", {
     from: FROM,
     to: [to],
     replyTo: REPLY_TO,
-    subject: `${orgName} invited you to ${courseTitle}`,
+    subject: accepted ? `Your access to ${courseTitle}` : `${orgName} invited you to ${courseTitle}`,
     html: card(
-      "You're Invited",
-      `<p style="margin:0 0 12px;"><strong>${esc(orgName)}</strong> has given you a seat in <strong>${esc(courseTitle)}</strong>.</p>
-       <p style="margin:0 0 4px;">Accept the invitation to create your account (or sign in, if you already have one) with <strong>${esc(to)}</strong>:</p>
-       ${button(redeemUrlFor(licenseKey), "Accept invitation")}
-       <p style="margin:0;font-size:13px;color:#6b7280;">Your key: <span style="font-family:monospace;font-weight:700;color:#1D375F;">${esc(licenseKey)}</span>. It only works with the email address this invitation was sent to.</p>`,
+      accepted ? "Your Course Is Ready" : "You're Invited",
+      `<p style="margin:0 0 12px;"><strong>${esc(orgName)}</strong> has given you a license for <strong>${esc(courseTitle)}</strong>.</p>` +
+      (accepted
+        ? `<p style="margin:0 0 4px;">The course is in your account. Sign in with <strong>${esc(to)}</strong> to open it:</p>
+           ${button(`${APP_URL}/student`, "Go to My Dashboard")}`
+        : `<p style="margin:0 0 4px;">Accept the invitation to create your account (or sign in, if you already have one) with <strong>${esc(to)}</strong>:</p>
+           ${button(redeemUrlFor(licenseKey), "Accept invitation")}
+           <p style="margin:0;font-size:13px;color:#6b7280;">Your key: <span style="font-family:monospace;font-weight:700;color:#1D375F;">${esc(licenseKey)}</span>. It only works with the email address this invitation was sent to.</p>`),
     ),
   });
 }
@@ -789,12 +815,12 @@ export async function sendOrgManagerInviteEmail({
     from: FROM,
     to: [to],
     replyTo: REPLY_TO,
-    subject: `You can now manage seats for ${orgName}`,
+    subject: `You can now manage licenses for ${orgName}`,
     html: card(
       "Manage Your Organization",
-      `<p style="margin:0 0 12px;">You've been made a manager of <strong>${esc(orgName)}</strong>. You can invite learners to its course seats and see how many are left.</p>
+      `<p style="margin:0 0 12px;">You've been made a manager of <strong>${esc(orgName)}</strong>. You can invite learners to its courses and see how many licenses are left.</p>
        ${first}
-       ${button(`${APP_URL}/org`, "Open organization seats")}`,
+       ${button(`${APP_URL}/org`, "Open organization portal")}`,
     ),
   });
 }

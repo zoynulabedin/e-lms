@@ -147,7 +147,7 @@ try {
   await tryQuery('column License."revokedAt"', 'SELECT "revokedAt" FROM "License" LIMIT 1');
   await tryQuery('column License."revokedReason"', 'SELECT "revokedReason" FROM "License" LIMIT 1');
   await tryQuery('column ShopifyOrder."cancelledAt"', 'SELECT "cancelledAt" FROM "ShopifyOrder" LIMIT 1');
-  await tryQuery('column ShopifyRefund."lineItems"', 'SELECT "lineItems" FROM "ShopifyRefund" LIMIT 1');
+  await tryQuery('columns ShopifyRefund', 'SELECT "lineItems", amount FROM "ShopifyRefund" LIMIT 1');
   // 2026-11 order reconciliation (migration 20261120110000_shopify_order_tracking)
   await tryQuery('column License."shopifyOrderName"', 'SELECT "shopifyOrderName" FROM "License" LIMIT 1');
   await tryQuery('column ShopifyOrder."orderName"', 'SELECT "orderName" FROM "ShopifyOrder" LIMIT 1');
@@ -162,6 +162,9 @@ try {
   await tryQuery('columns License organization seat', 'SELECT "organizationId", "assignedEmail", "invitedAt" FROM "License" LIMIT 1');
   await tryQuery('column Course."shopifyBundleProductIds"', 'SELECT "shopifyBundleProductIds" FROM "Course" LIMIT 1');
   await tryQuery('columns ShopifyOrder reconciliation', 'SELECT "financialStatus", "totalPrice", "lineItems", "organizationId", "lastSyncedAt" FROM "ShopifyOrder" LIMIT 1');
+  // 2026-12 organization merging (migration 20261223120000_organization_merge)
+  await tryQuery('table "OrganizationMerge"', 'SELECT 1 FROM "OrganizationMerge" LIMIT 1');
+  await tryQuery('column Organization."additionalContacts"', 'SELECT "additionalContacts" FROM "Organization" LIMIT 1');
   // 2026-12 learner feedback (migration 20261219120000_course_feedback)
   await tryQuery('table "CourseFeedback"', 'SELECT 1 FROM "CourseFeedback" LIMIT 1');
   // Without these the Resources page and the certificate designer degrade to

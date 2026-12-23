@@ -1,4 +1,5 @@
 import {
+  Form,
   isRouteErrorResponse,
   Links,
   Meta,
@@ -40,6 +41,9 @@ export function headers() {
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
   };
 }
+
+/** For the pages that have no title of their own. */
+export const meta: Route.MetaFunction = () => [{ title: "Teach Me Like a Tot" }];
 
 export const links: Route.LinksFunction = () => [
   { rel: "preconnect", href: "https://fonts.googleapis.com" },
@@ -106,6 +110,8 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   let stack: string | undefined;
   // Only genuine crashes get an id + log line; 404/403 are normal traffic.
   let isUnexpected = false;
+  // The page belongs to another account: offer the way to it.
+  let otherAccount = false;
 
   if (isRouteErrorResponse(error)) {
     status = error.status;
@@ -124,6 +130,7 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
     } else if (error.status === 401 || error.status === 403) {
       title = "Access denied";
       message = detail || "You don't have permission to view this page.";
+      otherAccount = !!(error.data as { otherAccount?: boolean } | null)?.otherAccount;
     } else if (error.status === 429) {
       title = "Slow down";
       message = detail || "Too many requests. Please wait a few minutes and try again.";
@@ -174,6 +181,7 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
 
   return (
     <AuthShell wide title={title} subtitle={message}>
+      <title>{title}</title>
       <div className="space-y-5 text-center">
         <p className="text-sm font-bold tracking-[0.06em] text-slate-600 uppercase">Error {status}</p>
 
@@ -191,6 +199,11 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
         <button type="button" onClick={() => navigate("/")} className={authButton}>
           Go to dashboard
         </button>
+        {otherAccount && (
+          <Form method="post" action="/auth/logout" reloadDocument>
+            <button className={`text-sm ${authLink}`}>Sign out and use another account</button>
+          </Form>
+        )}
         <button type="button" onClick={() => navigate(-1)} className={`text-sm ${authLink}`}>
           ← Go back
         </button>

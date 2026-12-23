@@ -20,7 +20,8 @@ export default [
   route("auth/release-devices", "routes/auth.release-devices.tsx"),
 
   // ─── Organization manager portal (seat pool, invitations) ──────────
-  route("org", "routes/org.tsx"),
+  route("org/export", "routes/org.export.tsx"),
+  route("org/:section?", "routes/org.tsx"),
 
   // ─── License redemption (public / semi-public) ─────────────────────
   route("redeem", "routes/redeem.tsx"),

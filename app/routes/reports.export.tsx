@@ -1,7 +1,8 @@
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
+import { isManualOrderId } from "../utils/manual-order";
 import { prisma } from "../utils/db.server";
 import { requireAdmin } from "../utils/auth.server";
-import { revokeReasonLabel } from "../utils/license";
+import { isPlaceholderEmail, revokeReasonLabel } from "../utils/license";
 import { csvCell } from "../utils/csv";
 
 /**
@@ -43,10 +44,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
       l.key,
       l.status,
       l.course?.title || "",
-      l.customerEmail,
+      isPlaceholderEmail(l.customerEmail) ? "" : l.customerEmail,
       l.user?.name || "",
       l.user?.email || "",
-      l.shopifyOrderId || "",
+      isManualOrderId(l.shopifyOrderId) ? "" : l.shopifyOrderId || "",
       l.shopifyOrderName || "", // "#1001" as staff see it in Shopify; blank on older keys
       l.amountPaid != null ? l.amountPaid.toFixed(2) : "", // per key, shop currency; blank = not recorded
       new Date(l.createdAt).toISOString(),
@@ -58,9 +59,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
   const csv = [header, ...rows].join("\n");
 
-  return new Response(csv, {
+  // The mark at the start tells Excel that the file is UTF-8.
+  return new Response("\uFEFF" + csv, {
     headers: {
-      "Content-Type": "text/csv",
+      "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": `attachment; filename="licenses-${new Date().toISOString().split("T")[0]}.csv"`,
     },
   });

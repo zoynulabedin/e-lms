@@ -1,7 +1,7 @@
 import { data } from "react-router";
 import { useLoaderData, useFetcher } from "react-router";
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Award,
   AlertCircle,
@@ -57,6 +57,13 @@ import {
 
 const FIELDS = CONFIG_FIELDS;
 const BOOLEAN_FIELDS = BOOLEAN_CONFIG_FIELDS;
+
+/** Fields that get another value when the typed one can't be used, by the name the admin sees. */
+const REPLACEABLE: Partial<Record<(typeof FIELDS)[number], string>> = {
+  orgName: "Organisation name", accentColor: "Main colour", secondaryColor: "Second colour",
+  headline: "Title", introLine: "Line above the name", midLine: "Line above the course", dateLabel: "Date label",
+  sealText: "Seal wording", sealStarColor: "Star colour", certificateIdPrefix: "Number prefix",
+};
 
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireAdmin(request);
@@ -220,11 +227,10 @@ export default function CertificateDesign() {
     setCfg(config);
     // normalizeConfig silently replaces anything it does not like. Say which
     // fields that was, rather than reporting a clean save of different values.
-    setAdjusted(
-      submitted.current
-        ? FIELDS.filter((f) => String(submitted.current?.[f] ?? "") !== String(config[f] ?? ""))
-        : [],
-    );
+    const same = (value: unknown) => String(value ?? "").trim().toLowerCase();
+    setAdjusted(FIELDS.flatMap((f) =>
+      REPLACEABLE[f] && submitted.current && same(submitted.current[f]) !== same(config[f])
+        ? [`${REPLACEABLE[f]} is now "${config[f]}"`] : []));
   }, [fetcher.state, fetcher.data, config]);
 
   const dirty = useMemo(
@@ -274,13 +280,13 @@ export default function CertificateDesign() {
   );
 
   return (
-    <div className="p-6 lg:p-8">
+    <div>
       <header className="mb-6">
         <div className="flex items-center gap-2">
           <Award className="text-gray-700" size={22} />
-          <h1 className="text-2xl font-semibold text-gray-900">Certificate Design</h1>
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-brand-navy">Certificate Design</h1>
         </div>
-        <p className="text-sm text-gray-500 mt-1">
+        <p className="text-sm text-gray-600 mt-1">
           How the completion certificate looks for every learner. The preview on the right is the
           real thing &mdash; it is drawn by the same code the learner&rsquo;s page uses.
         </p>
@@ -540,10 +546,17 @@ export default function CertificateDesign() {
           </Card>
 
           <div className="flex flex-wrap items-center gap-3 sticky bottom-0 bg-brand-beige/95 backdrop-blur py-3">
+            <div role="status" className="w-full text-sm empty:hidden">
+              {!dirty && adjusted.length > 0 && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">
+                  Saved, but not everything could be used as typed: {adjusted.join("; ")}.
+                </p>
+              )}
+            </div>
             <button
               onClick={save}
               disabled={saving || !dirty}
-              className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium px-5 py-2.5 rounded-lg transition-colors"
+              className="inline-flex items-center gap-2 bg-brand-navy hover:bg-brand-navy-dark disabled:opacity-50 text-white text-sm font-medium px-5 py-2.5 rounded-lg transition-colors"
             >
               {saving ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
               {dirty ? "Save changes" : "Saved"}
@@ -577,7 +590,7 @@ export default function CertificateDesign() {
             )}
 
             {exists && (
-              <fetcher.Form method="post" className="ml-auto">
+              <fetcher.Form method="post" className="ml-auto" onSubmit={() => { submitted.current = null; }}>
                 <input type="hidden" name="intent" value="reset" />
                 <button
                   type="submit"
@@ -597,8 +610,8 @@ export default function CertificateDesign() {
         </div>
 
         {/* ── Preview ───────────────────────────────────────────────────── */}
-        <div className="flex-1 min-w-0 w-full xl:sticky xl:top-6">
-          <div className="flex items-center gap-2 mb-3">
+        <div className="flex-1 min-w-0 w-full xl:sticky xl:top-20">
+          <div className="flex flex-wrap items-center gap-2 mb-3">
             <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden">
               <ToggleBtn active={!printView} onClick={() => setPrintView(false)} icon={Monitor} label="Screen" />
               <ToggleBtn active={printView} onClick={() => setPrintView(true)} icon={Printer} label="Print" />
@@ -617,7 +630,7 @@ export default function CertificateDesign() {
                 ))}
               </select>
             )}
-            <span className="text-xs text-gray-400 ml-auto hidden sm:block">
+            <span className="text-xs text-gray-600 ml-auto hidden sm:block">
               {printView ? "Exactly what comes out of the printer" : "As it looks on screen"}
             </span>
           </div>
@@ -705,7 +718,7 @@ function CertificatePreview({
           style={{ width: page.w, height: page.h, transform: `scale(${scale})` }}
         />
       </div>
-      <p className="text-[11px] text-gray-400 text-center mt-2">
+      <p className="text-[11px] text-gray-600 text-center mt-2">
         {cfg.paperSize === "AUTO"
           ? "Shown at A4 proportions. On Automatic the real size follows the printer."
           : `${cfg.paperSize === "A4" ? "A4" : "US Letter"}, ${cfg.orientation === "LANDSCAPE" ? "landscape" : "portrait"} · ${Math.round(scale * 100)}%`}
@@ -804,11 +817,14 @@ function Card({ title, children }: { title: string; children: React.ReactNode })
 
 function Label({
   label,
+  id,
   def,
   value,
   onRevert,
 }: {
   label: string;
+  /** The field's; without one the label is a heading. */
+  id?: string;
   def?: string;
   value?: string;
   onRevert?: () => void;
@@ -816,13 +832,14 @@ function Label({
   const changed = def !== undefined && value !== undefined && value !== def;
   return (
     <div className="flex items-center justify-between mb-1.5">
-      <label className="block text-sm font-medium text-gray-700">{label}</label>
+      {id ? <label htmlFor={id} className="block text-sm font-medium text-gray-700">{label}</label>
+        : <p className="text-sm font-medium text-gray-700">{label}</p>}
       {changed && onRevert && (
         <button
           type="button"
           onClick={onRevert}
-          title="Put this one back to the original"
-          className="text-gray-400 hover:text-gray-700 p-0.5 rounded"
+          title={`Put "${label}" back to the original`}
+          className="text-gray-500 hover:text-gray-700 p-0.5 rounded"
         >
           <RotateCcw size={12} />
         </button>
@@ -843,17 +860,18 @@ function Text({
   def?: string;
   onRevert?: () => void;
 }) {
+  const id = useId();
   const cls =
     "w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500";
   return (
     <div>
-      <Label label={label} def={def} value={value} onRevert={onRevert} />
+      <Label label={label} id={id} def={def} value={value} onRevert={onRevert} />
       {textarea ? (
-        <textarea value={value} maxLength={max} rows={3} onChange={(e) => onChange(e.target.value)} className={cls} />
+        <textarea id={id} value={value} maxLength={max} rows={3} onChange={(e) => onChange(e.target.value)} className={cls} />
       ) : (
-        <input value={value} maxLength={max} onChange={(e) => onChange(e.target.value)} className={cls} />
+        <input id={id} value={value} maxLength={max} onChange={(e) => onChange(e.target.value)} className={cls} />
       )}
-      {hint && <p className="text-[11px] text-gray-400 mt-1">{hint}</p>}
+      {hint && <p className="text-[11px] text-gray-500 mt-1">{hint}</p>}
     </div>
   );
 }
@@ -870,11 +888,13 @@ function Range({
   def?: number;
   onRevert?: () => void;
 }) {
+  const id = useId();
   return (
     <div>
-      <Label label={label} def={String(def)} value={String(value)} onRevert={onRevert} />
+      <Label label={label} id={id} def={String(def)} value={String(value)} onRevert={onRevert} />
       <div className="flex items-center gap-3">
         <input
+          id={id}
           type="range"
           min={min}
           max={max}
@@ -885,7 +905,7 @@ function Range({
         />
         <span className="text-sm text-gray-600 w-10 text-right tabular-nums">{value}%</span>
       </div>
-      {hint && <p className="text-[11px] text-gray-400 mt-1">{hint}</p>}
+      {hint && <p className="text-[11px] text-gray-500 mt-1">{hint}</p>}
     </div>
   );
 }
@@ -899,20 +919,23 @@ function Color({
   def: string;
   onRevert: () => void;
 }) {
+  const id = useId();
   return (
     <div>
-      <Label label={label} def={def} value={value} onRevert={onRevert} />
+      <Label label={label} id={id} def={def} value={value} onRevert={onRevert} />
       <div className="flex items-center gap-2">
         {/* <input type="color"> requires a lowercase #rrggbb; handed an
             uppercase value it falls back to #000000 and the swatch goes black
             while the hex field still reads correctly. */}
         <input
           type="color"
+          aria-label={`${label}, picker`}
           value={value.toLowerCase()}
           onChange={(e) => onChange(e.target.value.toUpperCase())}
           className="w-9 h-9 rounded border border-gray-300 cursor-pointer bg-white p-0.5 shrink-0"
         />
         <input
+          id={id}
           value={value}
           maxLength={7}
           onChange={(e) => onChange(e.target.value.toUpperCase())}
@@ -932,10 +955,12 @@ function Select({
   options: Array<{ value: string; label: string }>;
   hint?: string;
 }) {
+  const id = useId();
   return (
     <div>
-      <Label label={label} />
+      <Label label={label} id={id} />
       <select
+        id={id}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:border-blue-500"
@@ -944,7 +969,7 @@ function Select({
           <option key={o.value} value={o.value}>{o.label}</option>
         ))}
       </select>
-      {hint && <p className="text-[11px] text-gray-400 mt-1">{hint}</p>}
+      {hint && <p className="text-[11px] text-gray-500 mt-1">{hint}</p>}
     </div>
   );
 }
@@ -967,7 +992,7 @@ function Check({
       />
       <span>
         <span className="block text-sm text-gray-800">{label}</span>
-        {hint && <span className="block text-[11px] text-gray-400 mt-0.5">{hint}</span>}
+        {hint && <span className="block text-[11px] text-gray-500 mt-0.5">{hint}</span>}
       </span>
     </label>
   );
@@ -1032,8 +1057,8 @@ function ImageField({
             <button
               type="button"
               onClick={() => onChange(null)}
-              title="Remove"
-              className="text-gray-400 hover:text-red-600 p-1 rounded"
+              title={`Remove ${label.toLowerCase()}`}
+              className="text-gray-500 hover:text-red-600 p-1 rounded"
             >
               <X size={14} />
             </button>
@@ -1041,7 +1066,7 @@ function ImageField({
         )}
       </div>
       {err && <p className="text-xs text-red-600 mt-1">{err}</p>}
-      {hint && !err && <p className="text-[11px] text-gray-400 mt-1">{hint}</p>}
+      {hint && !err && <p className="text-[11px] text-gray-500 mt-1">{hint}</p>}
     </div>
   );
 }

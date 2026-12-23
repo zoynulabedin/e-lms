@@ -1,10 +1,13 @@
 import { data } from "react-router";
 import { useLoaderData, useFetcher, Form, Link } from "react-router";
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
+import { MANUAL_ORDER_PREFIX } from "../utils/manual-order";
 import { prisma } from "../utils/db.server";
-import { requireAdmin, hashPassword, getCurrentSessionTokenHash } from "../utils/auth.server";
+import { requireAdmin, hashPassword, getCurrentSessionTokenHash, generateLicenseKey } from "../utils/auth.server";
 import { revokedFields } from "../utils/license.server";
 import { REVOKE_REASON, PLACEHOLDER_EMAIL } from "../utils/license";
+import { Modal } from "../components/Modal";
+import { Notice } from "../components/Notice";
 import {
   Search,
   ShieldCheck,
@@ -14,8 +17,6 @@ import {
   Ban,
   CheckCircle2,
   UserPlus,
-  X,
-  AlertCircle,
   Eye,
   EyeOff,
   ChevronLeft,
@@ -77,7 +78,7 @@ function timeAgo(date: string | Date): string {
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireAdmin(request);
   const url = new URL(request.url);
-  const q = url.searchParams.get("q") || "";
+  const q = (url.searchParams.get("q") || "").trim();
   // A hand-edited ?role=FOO or ?page=abc falls back to the default instead of
   // reaching Prisma as invalid input and turning into a 500.
   const rawRole = url.searchParams.get("role");
@@ -140,7 +141,7 @@ export async function action({ request }: ActionFunctionArgs) {
   const target = userId
     ? await prisma.user.findUnique({
         where: { id: userId },
-        select: { email: true, role: true, isBanned: true, isSuspended: true },
+        select: { email: true, role: true, isBanned: true, isSuspended: true, organizationId: true, _count: { select: { sessions: true } } },
       })
     : null;
 
@@ -186,7 +187,7 @@ export async function action({ request }: ActionFunctionArgs) {
         return data({ error: "An account with this email already exists." }, { status: 409 });
       throw e;
     }
-    return data({ success: true, created: true });
+    return data({ success: true, message: `User ${email} created.` });
   }
 
   if (intent === "change_role") {
@@ -296,8 +297,10 @@ export async function action({ request }: ActionFunctionArgs) {
 
   if (intent === "edit_user") {
     if (!target) return userNotFound();
-    const name = String(formData.get("name") || "").trim();
+    const typedName = String(formData.get("name") || "").trim();
     const email = String(formData.get("email") || "").trim().toLowerCase();
+    // Accounts opened for a manager have their address as the name.
+    const name = typedName === target.email ? email : typedName;
     const password = String(formData.get("password") || "");
     const role = formData.get("role");
 
@@ -349,7 +352,15 @@ export async function action({ request }: ActionFunctionArgs) {
       if (e?.code === "P2025") return userNotFound();
       throw e;
     }
-    return data({ success: true, edited: true });
+    // A manager who has never signed in waits for the set-password link, and
+    // the one that went to the old address has just stopped working.
+    const waiting = emailChanged && target.organizationId && !target._count.sessions;
+    return data({
+      success: true,
+      message: `Saved changes to ${email}.` + (waiting
+        ? " No email was sent. To send them a new link to set their password, add this address again under Organizations › Manage › Edit Organization."
+        : ""),
+    });
   }
 
   if (intent === "delete_user") {
@@ -376,11 +387,19 @@ export async function action({ request }: ActionFunctionArgs) {
 
       await tx.userSession.deleteMany({ where: { userId } });
 
+      // An organization's seat is no longer reserved for them, whatever happens
+      // to it below, and gets a new key: their old invitation link must not
+      // take a seat that its manager sees as available.
+      const seats = await tx.license.findMany({ where: { userId, assignedEmail: { not: null } }, select: { id: true } });
+      for (const { id } of seats) {
+        await tx.license.update({ where: { id }, data: { key: generateLicenseKey(), assignedEmail: null, invitedAt: null } });
+      }
+
       const returned = revokeKeys
         ? 0
         : (
             await tx.license.updateMany({
-              where: { userId, shopifyOrderId: { not: null }, status: { not: "REVOKED" } },
+              where: { userId, shopifyOrderId: { not: null }, NOT: { shopifyOrderId: { startsWith: MANUAL_ORDER_PREFIX } }, status: { not: "REVOKED" } },
               data: { status: "PENDING", userId: null, redeemedAt: null },
             })
           ).count;
@@ -404,7 +423,7 @@ export async function action({ request }: ActionFunctionArgs) {
       // character.
       await tx.license.updateMany({
         where: {
-          shopifyOrderId: null,
+          OR: [{ shopifyOrderId: null }, { shopifyOrderId: { startsWith: MANUAL_ORDER_PREFIX } }],
           redeemedAt: { not: null },
           customerEmail: { in: [email], mode: "insensitive" },
         },
@@ -450,87 +469,70 @@ const roleColor: Record<string, string> = {
   CORPORATE: "bg-amber-100 text-amber-800",
 };
 
-// ── Create User Modal ─────────────────────────────────────────────────────────
+// ── Create / Edit User ────────────────────────────────────────────────────────
 
-function CreateUserModal({ onClose, fetcher }: { onClose: () => void; fetcher: any }) {
+/** Without a user it makes a new account. */
+function UserDialog({ user, onClose, fetcher }: { user?: any; onClose: () => void; fetcher: ReturnType<typeof useFetcher<typeof action>> }) {
   const [showPw, setShowPw] = useState(false);
   const result = fetcher.data as any;
-  const isSubmitting = fetcher.state === "submitting";
+  const busy = fetcher.state !== "idle";
+  const label = "block text-sm font-medium text-gray-700";
+  const input = "mt-1.5 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-normal text-gray-900 focus:outline-none focus:border-brand-navy focus:ring-1 focus:ring-brand-navy";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md border border-gray-100 overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 bg-gray-50/60">
-          <h3 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-            <UserPlus size={16} className="text-brand-navy" /> Create New User
-          </h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-gray-100 transition-colors">
-            <X size={18} />
-          </button>
+    <Modal busy={busy} error={result?.error} onClose={onClose}
+      title={user ? <><Pencil size={15} className="text-brand-navy" /> Edit User</> : <><UserPlus size={16} className="text-brand-navy" /> Create New User</>}>
+      <fetcher.Form method="post" className="p-6 space-y-4">
+        <input type="hidden" name="intent" value={user ? "edit_user" : "create_user"} />
+        {user && <input type="hidden" name="userId" value={user.id} />}
+
+
+        <label className={label}>
+          Full Name <span className="text-red-600">*</span>
+          <input name="name" type="text" required defaultValue={user?.name} placeholder="Jane Smith" className={input} />
+        </label>
+
+        <label className={label}>
+          Email Address <span className="text-red-600">*</span>
+          <input name="email" type="email" required defaultValue={user?.email} placeholder="jane@example.com" className={input} />
+        </label>
+
+        <div>
+          <label htmlFor="user-password" className={label}>
+            {user ? <>New Password <span className="text-gray-500 font-normal">(leave blank to keep current)</span></>
+              : <>Password <span className="text-red-600">*</span></>}
+          </label>
+          <div className="relative">
+            <input id="user-password" name="password" type={showPw ? "text" : "password"} required={!user} minLength={8} autoComplete="new-password"
+              placeholder="Min. 8 characters" className={`${input} pr-10`} />
+            <button type="button" aria-label="Show password" aria-pressed={showPw} onClick={() => setShowPw((v) => !v)}
+              className="absolute bottom-0 right-0 flex h-[38px] items-center px-2.5 text-gray-500 hover:text-gray-700">
+              {showPw ? <EyeOff size={15} /> : <Eye size={15} />}
+            </button>
+          </div>
         </div>
 
-        <fetcher.Form method="post" className="p-6 space-y-4" onSubmit={() => result?.created && setTimeout(onClose, 150)}>
-          <input type="hidden" name="intent" value="create_user" />
+        <label className={label}>
+          Role
+          <select name="role" defaultValue={user?.role ?? "STUDENT"} className={input}>
+            <option value="STUDENT">Student</option>
+            <option value="ADMIN">Admin</option>
+            <option value="CORPORATE">Corporate</option>
+          </select>
+        </label>
 
-          {result?.error && (
-            <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 rounded-lg px-4 py-2.5 text-sm">
-              <AlertCircle size={14} className="shrink-0" /> {result.error}
-            </div>
-          )}
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1.5">
-              Full Name <span className="text-red-500">*</span>
-            </label>
-            <input name="name" type="text" required autoFocus placeholder="Jane Smith"
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-navy focus:ring-1 focus:ring-brand-navy" />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1.5">
-              Email Address <span className="text-red-500">*</span>
-            </label>
-            <input name="email" type="email" required placeholder="jane@example.com"
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-navy focus:ring-1 focus:ring-brand-navy" />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1.5">
-              Password <span className="text-red-500">*</span>
-            </label>
-            <div className="relative">
-              <input name="password" type={showPw ? "text" : "password"} required minLength={8} placeholder="Min. 8 characters"
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 pr-9 text-sm focus:outline-none focus:border-brand-navy focus:ring-1 focus:ring-brand-navy" />
-              <button type="button" onClick={() => setShowPw(v => !v)}
-                className="absolute inset-y-0 right-2.5 flex items-center text-gray-400 hover:text-gray-600">
-                {showPw ? <EyeOff size={15} /> : <Eye size={15} />}
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1.5">Role</label>
-            <select name="role" defaultValue="STUDENT"
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-navy">
-              <option value="STUDENT">Student</option>
-              <option value="ADMIN">Admin</option>
-              <option value="CORPORATE">Corporate</option>
-            </select>
-          </div>
-
-          <div className="flex justify-end gap-3 pt-2 border-t border-gray-100">
-            <button type="button" onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">
-              Cancel
-            </button>
-            <button type="submit" disabled={isSubmitting}
-              className="px-5 py-2 text-sm font-medium text-white bg-brand-navy rounded-lg hover:bg-brand-navy-dark disabled:opacity-60 shadow-sm">
-              {isSubmitting ? "Creating…" : "Create User"}
-            </button>
-          </div>
-        </fetcher.Form>
-      </div>
-    </div>
+        <div className="flex justify-end gap-3 pt-2 border-t border-gray-100">
+          <button type="button" onClick={onClose} disabled={busy}
+            className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-60">
+            Cancel
+          </button>
+          <button type="submit" disabled={busy}
+            className="px-5 py-2 text-sm font-medium text-white bg-brand-navy rounded-lg hover:bg-brand-navy-dark disabled:opacity-60 shadow-sm">
+            {user ? (busy ? "Saving…" : "Save Changes") : busy ? "Creating…" : "Create User"}
+          </button>
+        </div>
+      </fetcher.Form>
+    </Modal>
   );
 }
 
@@ -541,7 +543,7 @@ function SessionsPanel({ user, fetcher }: { user: any; fetcher: any }) {
 
   if (sessions.length === 0) {
     return (
-      <div className="px-6 py-4 text-xs text-gray-400 italic">No active sessions.</div>
+      <div className="px-6 py-4 text-xs text-gray-500 italic">No active sessions.</div>
     );
   }
 
@@ -560,10 +562,10 @@ function SessionsPanel({ user, fetcher }: { user: any; fetcher: any }) {
             <div className="flex-1 min-w-0">
               <p className="text-xs font-medium text-gray-800">{browser} on {os}</p>
               <div className="flex items-center gap-3 mt-0.5 flex-wrap">
-                <span className="flex items-center gap-1 text-[11px] text-gray-400">
+                <span className="flex items-center gap-1 text-[11px] text-gray-500">
                   <Wifi size={10} /> {session.ipAddress || "Unknown IP"}
                 </span>
-                <span className="flex items-center gap-1 text-[11px] text-gray-400">
+                <span className="flex items-center gap-1 text-[11px] text-gray-500">
                   <Clock size={10} /> Last active {timeAgo(session.lastActiveAt)}
                 </span>
               </div>
@@ -575,7 +577,7 @@ function SessionsPanel({ user, fetcher }: { user: any; fetcher: any }) {
               <button
                 type="submit"
                 title="Revoke this session"
-                className="flex items-center gap-1 text-[11px] text-red-500 hover:text-red-700 hover:bg-red-50 border border-red-100 hover:border-red-200 px-2 py-1 rounded-md transition-colors shrink-0"
+                className="flex items-center gap-1 text-[11px] text-red-600 hover:text-red-700 hover:bg-red-50 border border-red-100 hover:border-red-200 px-2 py-1 rounded-md transition-colors shrink-0"
               >
                 <LogOut size={11} /> Revoke
               </button>
@@ -591,93 +593,12 @@ function SessionsPanel({ user, fetcher }: { user: any; fetcher: any }) {
           <button
             type="submit"
             onClick={(e) => { if (!confirm("Sign out this user from all devices?")) e.preventDefault(); }}
-            className="text-xs text-red-500 hover:text-red-700 font-medium"
+            className="text-xs text-red-600 hover:text-red-700 font-medium"
           >
             Revoke all sessions ({sessions.length})
           </button>
         </fetcher.Form>
       )}
-    </div>
-  );
-}
-
-// ── Edit User Modal ───────────────────────────────────────────────────────────
-
-function EditUserModal({ user, onClose, fetcher }: { user: any; onClose: () => void; fetcher: any }) {
-  const [showPw, setShowPw] = useState(false);
-  const result = fetcher.data as any;
-  const isSubmitting = fetcher.state === "submitting";
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md border border-gray-100 overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 bg-gray-50/60">
-          <h3 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-            <Pencil size={15} className="text-brand-navy" /> Edit User
-          </h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-gray-100 transition-colors">
-            <X size={18} />
-          </button>
-        </div>
-
-        <fetcher.Form method="post" className="p-6 space-y-4">
-          <input type="hidden" name="intent" value="edit_user" />
-          <input type="hidden" name="userId" value={user.id} />
-
-          {result?.error && (
-            <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 rounded-lg px-4 py-2.5 text-sm">
-              <AlertCircle size={14} className="shrink-0" /> {result.error}
-            </div>
-          )}
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1.5">Full Name <span className="text-red-500">*</span></label>
-            <input name="name" type="text" required defaultValue={user.name} placeholder="Jane Smith"
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-navy focus:ring-1 focus:ring-brand-navy" />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1.5">Email Address <span className="text-red-500">*</span></label>
-            <input name="email" type="email" required defaultValue={user.email}
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-navy focus:ring-1 focus:ring-brand-navy" />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1.5">
-              New Password <span className="text-gray-400 font-normal">(leave blank to keep current)</span>
-            </label>
-            <div className="relative">
-              <input name="password" type={showPw ? "text" : "password"} placeholder="Min. 8 characters"
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 pr-9 text-sm focus:outline-none focus:border-brand-navy focus:ring-1 focus:ring-brand-navy" />
-              <button type="button" onClick={() => setShowPw(v => !v)}
-                className="absolute inset-y-0 right-2.5 flex items-center text-gray-400 hover:text-gray-600">
-                {showPw ? <EyeOff size={15} /> : <Eye size={15} />}
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1.5">Role</label>
-            <select name="role" defaultValue={user.role}
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-navy">
-              <option value="STUDENT">Student</option>
-              <option value="ADMIN">Admin</option>
-              <option value="CORPORATE">Corporate</option>
-            </select>
-          </div>
-
-          <div className="flex justify-end gap-3 pt-2 border-t border-gray-100">
-            <button type="button" onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">
-              Cancel
-            </button>
-            <button type="submit" disabled={isSubmitting}
-              className="px-5 py-2 text-sm font-medium text-white bg-brand-navy rounded-lg hover:bg-brand-navy-dark disabled:opacity-60 shadow-sm">
-              {isSubmitting ? "Saving…" : "Save Changes"}
-            </button>
-          </div>
-        </fetcher.Form>
-      </div>
     </div>
   );
 }
@@ -710,93 +631,69 @@ function DeleteUserDialog({
     }
   }, [fetcher.state, result, onClose, onDone]);
 
-  // Not while the delete is in flight: unmounting would drop its result.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [busy, onClose]);
 
   const licenses: number = user._count?.licenses ?? 0;
   const courses: number = user._count?.progress ?? 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" className="bg-white rounded-2xl shadow-2xl w-full max-w-md border border-gray-100 overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 bg-gray-50/60">
-          <h3 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-            <Trash2 size={15} className="text-red-600" /> Delete User
-          </h3>
-          <button onClick={onClose} disabled={busy} className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-gray-100 transition-colors disabled:opacity-40">
-            <X size={18} />
-          </button>
+    <Modal busy={busy} error={result?.error} onClose={onClose} title={<><Trash2 size={15} className="text-red-600" /> Delete User</>}>
+      <fetcher.Form method="post" className="p-6 space-y-4">
+        <input type="hidden" name="intent" value="delete_user" />
+        <input type="hidden" name="userId" value={user.id} />
+
+
+        <div className="rounded-lg bg-gray-50 border border-gray-200 px-4 py-3 text-sm">
+          <p className="font-semibold text-gray-900">{user.name}</p>
+          <p className="text-gray-500 text-xs mt-0.5">{user.email}</p>
+          <p className="text-gray-500 text-xs mt-1">
+            {licenses} license{licenses === 1 ? "" : "s"} · {courses} course{courses === 1 ? "" : "s"}
+          </p>
         </div>
 
-        <fetcher.Form method="post" className="p-6 space-y-4">
-          <input type="hidden" name="intent" value="delete_user" />
-          <input type="hidden" name="userId" value={user.id} />
-
-          {result?.error && (
-            <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 rounded-lg px-4 py-2.5 text-sm">
-              <AlertCircle size={14} className="shrink-0" /> {result.error}
-            </div>
-          )}
-
-          <div className="rounded-lg bg-gray-50 border border-gray-200 px-4 py-3 text-sm">
-            <p className="font-semibold text-gray-900">{user.name}</p>
-            <p className="text-gray-500 text-xs mt-0.5">{user.email}</p>
-            <p className="text-gray-500 text-xs mt-1">
-              {licenses} license{licenses === 1 ? "" : "s"} · {courses} course{courses === 1 ? "" : "s"}
-            </p>
-          </div>
-
-          <div className="rounded-lg bg-red-50 border border-red-200 text-red-800 px-4 py-3 text-sm space-y-1">
-            <p className="font-semibold">This cannot be undone.</p>
-            <p className="text-[13px]">
-              Their progress, certificates and quiz attempts are deleted permanently, and they are
-              signed out of every device.
-            </p>
-          </div>
-
-          <label className="flex items-start gap-3 rounded-lg border border-gray-200 px-4 py-3 cursor-pointer hover:bg-gray-50 transition-colors">
-            <input
-              type="checkbox"
-              name="revokeKeys"
-              value="1"
-              checked={revokeKeys}
-              onChange={(e) => setRevokeKeys(e.target.checked)}
-              disabled={busy}
-              className="mt-0.5 w-4 h-4 rounded border-gray-300 accent-red-600"
-            />
-            <span>
-              <span className="block text-sm font-medium text-gray-900">Also revoke their keys bought in Shopify</span>
-              <span className="block text-xs text-gray-500 mt-0.5">
-                {revokeKeys
-                  ? "Their keys are revoked and cannot be redeemed again."
-                  : "Their Shopify keys go back to unused, so the buyer can redeem them again (for example to move a seat to someone else)."}
-              </span>
-            </span>
-          </label>
-
-          <p className="text-xs text-gray-500">
-            Keys that did not come from Shopify (generated on the License Keys page) are revoked either way.
+        <div className="rounded-lg bg-red-50 border border-red-200 text-red-800 px-4 py-3 text-sm space-y-1">
+          <p className="font-semibold">This cannot be undone.</p>
+          <p className="text-[13px]">
+            Their progress, certificates and quiz attempts are deleted permanently, and they are
+            signed out of every device.
           </p>
+        </div>
 
-          <div className="flex justify-end gap-3 pt-2 border-t border-gray-100">
-            <button type="button" onClick={onClose} disabled={busy}
-              className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-60">
-              Cancel
-            </button>
-            <button type="submit" disabled={busy}
-              className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-60 shadow-sm">
-              <Trash2 size={14} /> {busy ? "Deleting…" : "Delete User"}
-            </button>
-          </div>
-        </fetcher.Form>
-      </div>
-    </div>
+        <label className="flex items-start gap-3 rounded-lg border border-gray-200 px-4 py-3 cursor-pointer hover:bg-gray-50 transition-colors">
+          <input
+            type="checkbox"
+            name="revokeKeys"
+            value="1"
+            checked={revokeKeys}
+            onChange={(e) => setRevokeKeys(e.target.checked)}
+            disabled={busy}
+            className="mt-0.5 w-4 h-4 rounded border-gray-300 accent-red-600"
+          />
+          <span>
+            <span className="block text-sm font-medium text-gray-900">Also revoke their keys bought in Shopify</span>
+            <span className="block text-xs text-gray-500 mt-0.5">
+              {revokeKeys
+                ? "Their keys are revoked and cannot be redeemed again."
+                : "Their Shopify keys go back to unused, so the buyer can redeem them again (for example to move a seat to someone else)."}
+            </span>
+          </span>
+        </label>
+
+        <p className="text-xs text-gray-500">
+          Keys that did not come from Shopify (generated on the License Keys page) are revoked either way.
+        </p>
+
+        <div className="flex justify-end gap-3 pt-2 border-t border-gray-100">
+          <button type="button" onClick={onClose} disabled={busy}
+            className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-60">
+            Cancel
+          </button>
+          <button type="submit" disabled={busy}
+            className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-60 shadow-sm">
+            <Trash2 size={14} /> {busy ? "Deleting…" : "Delete User"}
+          </button>
+        </div>
+      </fetcher.Form>
+    </Modal>
   );
 }
 
@@ -815,28 +712,22 @@ export default function UsersPage() {
   const [editUser, setEditUser] = useState<any>(null);
   const [deleteUser, setDeleteUser] = useState<any>(null);
   /** Set by the delete dialog once it succeeded, so the page can confirm it after the dialog closed. */
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ ok: string } | null>(null);
   const [expandedSessions, setExpandedSessions] = useState<Set<string>>(new Set());
 
   const createResult = createFetcher.data as any;
   const editResult = editFetcher.data as any;
-  const rowResult = fetcher.data as any;
 
   const openCreate = () => { setCreateKey((k) => k + 1); setShowCreate(true); };
   const openEdit = (u: any) => { setEditKey((k) => k + 1); setEditUser(u); };
-  const openDelete = (u: any) => { setNotice(null); setDeleteUser(u); };
 
+  // Saved: the page says so. An error is read in the dialog, which stays open.
   useEffect(() => {
-    if (createFetcher.state !== "idle" || !createResult?.created || !showCreate) return;
-    const t = setTimeout(() => setShowCreate(false), 300);
-    return () => clearTimeout(t);
-  }, [createFetcher.state, createResult?.created, showCreate]);
-
+    if (createFetcher.state === "idle" && createResult?.success) setShowCreate(false);
+  }, [createFetcher.state, createResult]);
   useEffect(() => {
-    if (editFetcher.state !== "idle" || !editResult?.edited || !editUser) return;
-    const t = setTimeout(() => setEditUser(null), 300);
-    return () => clearTimeout(t);
-  }, [editFetcher.state, editResult?.edited, editUser]);
+    if (editFetcher.state === "idle" && editResult?.success) setEditUser(null);
+  }, [editFetcher.state, editResult]);
 
   function toggleSessions(userId: string) {
     setExpandedSessions(prev => {
@@ -851,8 +742,8 @@ export default function UsersPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-900">User Management</h1>
-          <p className="text-sm text-gray-500 mt-0.5">{total} total users</p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-brand-navy">User Management</h1>
+          <p className="text-sm text-gray-600 mt-0.5">{total} total users</p>
         </div>
         <button onClick={openCreate}
           className="flex items-center gap-2 bg-brand-navy text-white px-4 py-2 rounded-lg font-medium text-sm hover:bg-brand-navy-dark transition-colors shadow-sm">
@@ -860,48 +751,17 @@ export default function UsersPage() {
         </button>
       </div>
 
-      {/* Row-action errors (self-lockout guard, invalid input, ...) */}
-      {rowResult?.error && (
-        <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 rounded-lg px-4 py-3 text-sm">
-          <AlertCircle size={15} /> {rowResult.error}
-        </div>
-      )}
-
-      {/* Success banners */}
-      {rowResult?.message && (
-        <div className="flex items-center gap-2 bg-green-50 border border-green-200 text-green-800 rounded-lg px-4 py-3 text-sm">
-          <CheckCircle2 size={15} /> {rowResult.message}
-        </div>
-      )}
-      {notice && (
-        <div className="flex items-center gap-2 bg-green-50 border border-green-200 text-green-800 rounded-lg px-4 py-3 text-sm">
-          <CheckCircle2 size={15} className="shrink-0" />
-          <span className="flex-1">{notice}</span>
-          <button onClick={() => setNotice(null)} className="text-green-700/60 hover:text-green-900" aria-label="Dismiss">
-            <X size={14} />
-          </button>
-        </div>
-      )}
-      {createResult?.created && (
-        <div className="flex items-center gap-2 bg-green-50 border border-green-200 text-green-800 rounded-lg px-4 py-3 text-sm">
-          <CheckCircle2 size={15} /> User created successfully.
-        </div>
-      )}
-      {editResult?.edited && (
-        <div className="flex items-center gap-2 bg-green-50 border border-green-200 text-green-800 rounded-lg px-4 py-3 text-sm">
-          <CheckCircle2 size={15} /> User updated successfully.
-        </div>
-      )}
+      <Notice results={[fetcher.data as any, notice, createResult?.success ? createResult : null, editResult?.success ? editResult : null]} />
 
       {/* Filters */}
       <Form method="get" className="flex flex-wrap gap-3 items-center bg-white border border-gray-200 rounded-lg px-4 py-3 shadow-sm">
         <div className="relative flex-1 min-w-[200px]">
           <Search size={14} className="absolute left-3 inset-y-0 my-auto text-gray-400" />
-          <input name="q" defaultValue={q} type="text" placeholder="Search name or email…"
+          <input name="q" defaultValue={q} type="text" aria-label="Search users" placeholder="Search name or email…"
             className="w-full pl-8 pr-3 py-1.5 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-brand-navy focus:border-transparent" />
         </div>
-        <select name="role" defaultValue={roleFilter}
-          className="text-sm border-gray-300 rounded-md shadow-sm focus:border-brand-navy py-1.5 pl-3 pr-8">
+        <select name="role" aria-label="Role" defaultValue={roleFilter}
+          className="text-sm border border-gray-300 rounded-md shadow-sm focus:border-brand-navy py-1.5 pl-3 pr-8">
           <option value="ALL">All Roles</option>
           <option value="ADMIN">Admin</option>
           <option value="STUDENT">Student</option>
@@ -915,11 +775,11 @@ export default function UsersPage() {
       {/* Table */}
       <div className="bg-white shadow-sm border border-gray-200 rounded-lg overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200">
+          <table className="min-w-full divide-y divide-gray-200 [&_td]:px-2 [&_th]:px-2 min-[1400px]:[&_td]:px-3 min-[1400px]:[&_th]:px-3 [&_:is(td,th):first-child]:pl-4">
             <thead className="bg-gray-50">
               <tr>
                 {["User", "Role", "Status", "Devices", "Device Limit", "Licenses", "Courses", "Joined", "Actions"].map(h => (
-                  <th key={h} scope="col" className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider whitespace-nowrap">
+                  <th key={h} scope="col" className="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">
                     {h}
                   </th>
                 ))}
@@ -928,7 +788,7 @@ export default function UsersPage() {
             <tbody className="bg-white divide-y divide-gray-200 text-sm">
               {users.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-6 py-10 text-center text-gray-400">No users found.</td>
+                  <td colSpan={9} className="px-6 py-10 text-center text-gray-500">No users found.</td>
                 </tr>
               ) : (
                 users.map((user: any) => {
@@ -978,7 +838,7 @@ export default function UsersPage() {
                               Suspended
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-700">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-800">
                               <CheckCircle2 size={10} /> Active
                             </span>
                           )}
@@ -988,10 +848,11 @@ export default function UsersPage() {
                         <td className="px-5 py-3 whitespace-nowrap">
                           <button
                             type="button"
+                            aria-expanded={isExpanded}
                             onClick={() => toggleSessions(user.id)}
                             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
                               activeCount === 0
-                                ? "text-gray-400 border-gray-200 hover:bg-gray-50"
+                                ? "text-gray-500 border-gray-200 hover:bg-gray-50"
                                 : atLimit
                                 ? "text-red-600 bg-red-50 border-red-200 hover:bg-red-100"
                                 : "text-blue-600 bg-blue-50 border-blue-200 hover:bg-blue-100"
@@ -1013,8 +874,9 @@ export default function UsersPage() {
                               name="maxDevices"
                               defaultValue={maxDevices}
                               min={0}
+                              aria-label={`Device limit of ${user.email}`}
                               title="0 = unlimited"
-                              className="w-16 text-sm border-gray-300 rounded shadow-sm focus:border-brand-navy py-1 px-2 text-center"
+                              className="w-16 text-sm border border-gray-300 rounded shadow-sm focus:border-brand-navy py-1 px-2 text-center"
                               onBlur={(e) => { if (e.target.value !== String(maxDevices)) fetcher.submit(e.target.form!); }}
                               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
                             />
@@ -1032,7 +894,7 @@ export default function UsersPage() {
                           </Link>
                         </td>
                         <td className="px-5 py-3 whitespace-nowrap text-gray-700">{user._count.progress}</td>
-                        <td className="px-5 py-3 whitespace-nowrap text-gray-500 text-xs">{new Date(user.createdAt).toLocaleDateString()}</td>
+                        <td className="px-5 py-3 whitespace-nowrap text-gray-500 text-xs">{new Date(user.createdAt).toLocaleDateString("en-US", { timeZone: "UTC" })}</td>
 
                         {/* Actions */}
                         <td className="px-5 py-3 whitespace-nowrap">
@@ -1041,9 +903,9 @@ export default function UsersPage() {
                             <fetcher.Form method="post">
                               <input type="hidden" name="intent" value="change_role" />
                               <input type="hidden" name="userId" value={user.id} />
-                              <select name="role" defaultValue={user.role}
+                              <select name="role" aria-label={`Role of ${user.email}`} defaultValue={user.role}
                                 onChange={(e) => fetcher.submit(e.target.form!)}
-                                className="text-xs border-gray-300 rounded shadow-sm focus:border-brand-navy py-1 pl-2 pr-6">
+                                className="text-xs border border-gray-300 rounded shadow-sm focus:border-brand-navy py-1 pl-2 pr-6">
                                 <option value="ADMIN">Admin</option>
                                 <option value="STUDENT">Student</option>
                                 <option value="CORPORATE">Corporate</option>
@@ -1055,7 +917,7 @@ export default function UsersPage() {
                               <fetcher.Form method="post">
                                 <input type="hidden" name="intent" value="unban_user" />
                                 <input type="hidden" name="userId" value={user.id} />
-                                <button type="submit" className="text-xs text-green-600 border border-green-200 hover:bg-green-50 px-2 py-1 rounded transition-colors">
+                                <button type="submit" className="text-xs text-green-800 border border-green-200 hover:bg-green-50 px-2 py-1 rounded transition-colors">
                                   Restore
                                 </button>
                               </fetcher.Form>
@@ -1063,7 +925,7 @@ export default function UsersPage() {
                               <fetcher.Form method="post" onSubmit={e => { if (!confirm(`Suspend ${user.name}?`)) e.preventDefault(); }}>
                                 <input type="hidden" name="intent" value="suspend_user" />
                                 <input type="hidden" name="userId" value={user.id} />
-                                <button type="submit" className="text-xs text-amber-600 border border-amber-200 hover:bg-amber-50 px-2 py-1 rounded transition-colors">
+                                <button type="submit" className="text-xs text-amber-700 border border-amber-200 hover:bg-amber-50 px-2 py-1 rounded transition-colors">
                                   Suspend
                                 </button>
                               </fetcher.Form>
@@ -1077,7 +939,7 @@ export default function UsersPage() {
                               }}>
                                 <input type="hidden" name="intent" value="reset_mfa" />
                                 <input type="hidden" name="userId" value={user.id} />
-                                <button type="submit" title="Reset two-step verification" className="text-amber-500 hover:text-amber-700 p-1.5 rounded hover:bg-amber-50 transition-colors">
+                                <button type="submit" title="Reset two-step verification" className="text-amber-700 hover:text-amber-800 p-1.5 rounded hover:bg-amber-50 transition-colors">
                                   <ShieldOff size={13} />
                                 </button>
                               </fetcher.Form>
@@ -1090,7 +952,7 @@ export default function UsersPage() {
                             }}>
                               <input type="hidden" name="intent" value="revoke_all" />
                               <input type="hidden" name="userId" value={user.id} />
-                              <button type="submit" title="Revoke all licenses" className="text-red-400 hover:text-red-600 p-1.5 rounded hover:bg-red-50 transition-colors">
+                              <button type="submit" title="Revoke all licenses" className="text-red-600 hover:text-red-700 p-1.5 rounded hover:bg-red-50 transition-colors">
                                 <Ban size={13} />
                               </button>
                             </fetcher.Form>
@@ -1100,7 +962,7 @@ export default function UsersPage() {
                               type="button"
                               title="Edit user"
                               onClick={() => openEdit(user)}
-                              className="text-gray-400 hover:text-brand-navy p-1.5 rounded hover:bg-green-50 transition-colors"
+                              className="text-gray-500 hover:text-brand-navy p-1.5 rounded hover:bg-green-50 transition-colors"
                             >
                               <Pencil size={13} />
                             </button>
@@ -1109,8 +971,8 @@ export default function UsersPage() {
                             <button
                               type="button"
                               title="Delete user"
-                              onClick={() => openDelete(user)}
-                              className="text-gray-400 hover:text-red-600 p-1.5 rounded hover:bg-red-50 transition-colors"
+                              onClick={() => setDeleteUser(user)}
+                              className="text-gray-500 hover:text-red-600 p-1.5 rounded hover:bg-red-50 transition-colors"
                             >
                               <Trash2 size={13} />
                             </button>
@@ -1143,7 +1005,7 @@ export default function UsersPage() {
                 <input type="hidden" name="q" value={q} />
                 <input type="hidden" name="role" value={roleFilter} />
                 <input type="hidden" name="page" value={String(page - 1)} />
-                <button type="submit" disabled={page <= 1}
+                <button type="submit" aria-label="Previous page" disabled={page <= 1}
                   className="p-1.5 rounded border border-gray-200 text-gray-500 hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed">
                   <ChevronLeft size={15} />
                 </button>
@@ -1153,7 +1015,7 @@ export default function UsersPage() {
                 <input type="hidden" name="q" value={q} />
                 <input type="hidden" name="role" value={roleFilter} />
                 <input type="hidden" name="page" value={String(page + 1)} />
-                <button type="submit" disabled={page >= totalPages}
+                <button type="submit" aria-label="Next page" disabled={page >= totalPages}
                   className="p-1.5 rounded border border-gray-200 text-gray-500 hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed">
                   <ChevronRight size={15} />
                 </button>
@@ -1163,14 +1025,9 @@ export default function UsersPage() {
         )}
       </div>
 
-      {/* Create User Modal */}
-      {showCreate && <CreateUserModal onClose={() => setShowCreate(false)} fetcher={createFetcher} />}
-
-      {/* Edit User Modal */}
-      {editUser && <EditUserModal user={editUser} onClose={() => setEditUser(null)} fetcher={editFetcher} />}
-
-      {/* Delete User Dialog */}
-      {deleteUser && <DeleteUserDialog user={deleteUser} onClose={() => setDeleteUser(null)} onDone={setNotice} />}
+      {showCreate && <UserDialog onClose={() => setShowCreate(false)} fetcher={createFetcher} />}
+      {editUser && <UserDialog user={editUser} onClose={() => setEditUser(null)} fetcher={editFetcher} />}
+      {deleteUser && <DeleteUserDialog user={deleteUser} onClose={() => setDeleteUser(null)} onDone={(ok) => setNotice({ ok })} />}
     </div>
   );
 }

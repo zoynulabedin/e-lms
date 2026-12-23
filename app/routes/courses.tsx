@@ -1,7 +1,11 @@
 import { redirect, useLoaderData, useFetcher, Link, data } from "react-router";
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
+import { MANUAL_ORDER_PREFIX } from "../utils/manual-order";
 import { prisma } from "../utils/db.server";
 import { requireAdmin } from "../utils/auth.server";
+import { deleteEmptyManualOrders } from "../utils/license.server";
+import { Modal } from "../components/Modal";
+import { Notice } from "../components/Notice";
 import { useState, useEffect } from "react";
 import {
   Plus,
@@ -15,7 +19,6 @@ import {
   Globe,
   Tag,
   User,
-  X,
   Edit3,
   Trash2,
 } from "lucide-react";
@@ -49,14 +52,27 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const paidGroups = await prisma.license
     .groupBy({
       by: ["courseId"],
-      where: { shopifyOrderId: { not: null } },
+      where: { shopifyOrderId: { not: null }, NOT: { shopifyOrderId: { startsWith: MANUAL_ORDER_PREFIX } } },
       _count: { _all: true },
     })
     .catch(() => [] as Array<{ courseId: string; _count: { _all: number } }>);
   const paidByCourse: Record<string, number> = {};
   for (const g of paidGroups) paidByCourse[g.courseId] = g._count._all;
 
-  return { courses, paidByCourse };
+  // Keys an organization owns: deleting the course takes them away from it.
+  const ownedGroups = await prisma.license.groupBy({
+    by: ["courseId", "organizationId"],
+    where: { organizationId: { not: null } },
+    _count: { _all: true },
+  });
+  const ownedByCourse: Record<string, { keys: number; organizations: number }> = {};
+  for (const g of ownedGroups) {
+    const owned = (ownedByCourse[g.courseId] ??= { keys: 0, organizations: 0 });
+    owned.keys += g._count._all;
+    owned.organizations += 1;
+  }
+
+  return { courses, paidByCourse, ownedByCourse };
 }
 
 
@@ -71,11 +87,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
 function DeleteCourseDialog({
   course,
   paidKeys,
+  owned,
   onClose,
   onDone,
 }: {
   course: any;
   paidKeys: number;
+  owned?: { keys: number; organizations: number };
   onClose: () => void;
   onDone: (message: string) => void;
 }) {
@@ -97,11 +115,6 @@ function DeleteCourseDialog({
     }
   }, [fetcher.state, fetcher.data, onClose, onDone]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   const rows = [
     { label: "Module" + (modules === 1 ? "" : "s"), n: modules },
@@ -111,28 +124,13 @@ function DeleteCourseDialog({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 shrink-0">
-          <h3 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-            <Trash2 size={16} className="text-red-600" /> Delete course
-          </h3>
-          <button
-            onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 p-1 rounded hover:bg-gray-100 transition-colors"
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        <div className="p-6 space-y-4 overflow-y-auto">
+    <Modal wide busy={busy} error={fetcher.data?.error} onClose={onClose} title={<><Trash2 size={16} className="text-red-600" /> Delete course</>}>
+      <fetcher.Form method="post">
+        <input type="hidden" name="intent" value="delete" />
+        <input type="hidden" name="id" value={course.id} />
+        <div className="p-6 space-y-4">
           <p className="font-semibold text-gray-900">{course.title}</p>
 
-          {fetcher.data?.error && (
-            <div className="rounded-lg bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 text-sm">
-              {fetcher.data.error}
-            </div>
-          )}
 
           {blocked ? (
             <div className="rounded-lg bg-red-50 border border-red-200 text-red-800 px-4 py-3 text-sm space-y-2">
@@ -158,28 +156,30 @@ function DeleteCourseDialog({
                     {rows.map((r) => (
                       <li key={r.label} className="flex justify-between px-4 py-2">
                         <span className="text-gray-600">{r.label}</span>
-                        <span className={r.n > 0 ? "font-semibold text-gray-900" : "text-gray-400"}>
+                        <span className={r.n > 0 ? "font-semibold text-gray-900" : "text-gray-500"}>
                           {r.n}
                         </span>
                       </li>
                     ))}
                   </ul>
-                  <p className="text-xs text-gray-500">
-                    No key here came from a Shopify order, so nothing that was paid
-                    for is lost \u2014 this is test data.
-                  </p>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                      Type <span className="font-mono font-semibold">DELETE</span> to confirm
-                    </label>
+                  {owned && (
+                    <p className="rounded-lg bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 text-sm">
+                      {owned.keys} of the license keys {owned.keys === 1 ? "belongs" : "belong"} to{" "}
+                      {owned.organizations === 1 ? "an organization" : `${owned.organizations} organizations`}.
+                      {" "}Their learners lose this course.
+                    </p>
+                  )}
+                  <p className="text-xs text-gray-500">No key here came from a Shopify order.</p>
+                  <label className="block text-sm font-medium text-gray-700">
+                    Type <span className="font-mono font-semibold">DELETE</span> to confirm
                     <input
+                      name="confirm"
                       value={typed}
                       onChange={(e) => setTyped(e.target.value)}
-                      autoFocus
-                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-red-500"
+                      className="mt-1.5 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono font-normal focus:outline-none focus:border-red-500"
                       placeholder="DELETE"
                     />
-                  </div>
+                  </label>
                 </>
               ) : (
                 <p className="text-sm text-gray-600">
@@ -191,31 +191,27 @@ function DeleteCourseDialog({
           )}
         </div>
 
-        <div className="flex justify-end gap-2 px-6 py-4 bg-gray-50 border-t border-gray-200 shrink-0">
+        <div className="sticky bottom-0 flex justify-end gap-2 px-6 py-4 bg-gray-50 border-t border-gray-200">
           <button
+            type="button"
+            disabled={busy}
             onClick={onClose}
-            className="px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-lg hover:bg-white transition-colors"
+            className="px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-lg hover:bg-white disabled:opacity-50 transition-colors"
           >
             {blocked ? "Close" : "Cancel"}
           </button>
           {!blocked && (
             <button
-              type="button"
+              type="submit"
               disabled={busy || (hasData && typed !== "DELETE")}
-              onClick={() =>
-                fetcher.submit(
-                  { intent: "delete", id: course.id, confirm: hasData ? typed : "" },
-                  { method: "post" },
-                )
-              }
               className="inline-flex items-center gap-2 px-5 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 transition-colors"
             >
               <Trash2 size={14} /> Delete course
             </button>
           )}
         </div>
-      </div>
-    </div>
+      </fetcher.Form>
+    </Modal>
   );
 }
 
@@ -240,9 +236,9 @@ export async function action({ request }: ActionFunctionArgs) {
     //   • A key from a real Shopify order is money that changed hands, and the
     //     order stays claimed in ShopifyOrder so the licence could never be
     //     re-minted. That is refused outright, with no override.
-    //   • Everything else is admin-generated test data. It still needs the
-    //     typed confirmation, but an admin who made a test course has to be
-    //     able to get rid of it.
+    //   • Everything else was issued by an admin, for a test or for an
+    //     organization. It needs the typed confirmation, but an admin who made
+    //     a test course has to be able to get rid of it.
     const course = await prisma.course.findUnique({
       where: { id },
       select: {
@@ -255,7 +251,7 @@ export async function action({ request }: ActionFunctionArgs) {
     if (!course) return data({ error: "Course not found." }, { status: 404 });
 
     const paidKeys = await prisma.license.count({
-      where: { courseId: id, shopifyOrderId: { not: null } },
+      where: { courseId: id, shopifyOrderId: { not: null }, NOT: { shopifyOrderId: { startsWith: MANUAL_ORDER_PREFIX } } },
     });
     if (paidKeys > 0) {
       return data(
@@ -286,6 +282,7 @@ export async function action({ request }: ActionFunctionArgs) {
     }
 
     await prisma.course.delete({ where: { id } });
+    await deleteEmptyManualOrders();
 
     // No audit table in this app; a log line is the only record of what went.
     console.warn(
@@ -350,76 +347,66 @@ function CourseTypeBadge({ type }: { type: string }) {
 // ── Quick Create Modal ────────────────────────────────────────────────────────
 
 function QuickCreateModal({ onClose }: { onClose: () => void }) {
+  const fetcher = useFetcher<{ error?: string }>();
+  const busy = fetcher.state !== "idle";
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md border border-gray-100">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
-          <h3 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-            <BookOpen size={16} className="text-brand-navy" />
-            New Course
-          </h3>
-          <button
-            onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-gray-100 transition-colors"
-          >
-            <X size={18} />
-          </button>
-        </div>
-        <form method="post" action="/courses" className="p-6 space-y-4">
-          <input type="hidden" name="intent" value="create" />
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1.5">
-              Course Title <span className="text-red-500">*</span>
-            </label>
+    <Modal busy={busy} error={fetcher.data?.error} onClose={onClose} title={<><BookOpen size={16} className="text-brand-navy" /> New Course</>}>
+      {/* flushSync disables the button before a double click's second click, which would make a second course. */}
+      <fetcher.Form method="post" className="p-6 space-y-4"
+        onSubmit={(e) => { e.preventDefault(); fetcher.submit(e.currentTarget, { flushSync: true }); }}>
+        <input type="hidden" name="intent" value="create" />
+        <div>
+          <label className="block text-sm font-medium text-gray-700">
+            Course Title <span className="text-red-600">*</span>
             <input
               type="text"
               name="title"
-              autoFocus
               required
               placeholder="e.g. Advanced Onboarding Training"
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand-navy focus:ring-1 focus:ring-brand-navy"
+              className="mt-1.5 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-normal focus:outline-none focus:border-brand-navy focus:ring-1 focus:ring-brand-navy"
             />
-            <p className="text-xs text-gray-400 mt-1.5">
-              You can fill in all other details in the course builder.
-            </p>
-          </div>
-          <div className="flex justify-end gap-3 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="px-5 py-2 text-sm font-medium text-white bg-brand-navy rounded-lg hover:bg-brand-navy-dark shadow-sm"
-            >
-              Create & Edit
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+          </label>
+          <p className="text-xs text-gray-500 mt-1.5">
+            You can fill in all other details in the course builder.
+          </p>
+        </div>
+        <div className="flex justify-end gap-3 pt-1">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={busy}
+            className="px-5 py-2 text-sm font-medium text-white bg-brand-navy rounded-lg hover:bg-brand-navy-dark shadow-sm disabled:opacity-50"
+          >
+            Create & Edit
+          </button>
+        </div>
+      </fetcher.Form>
+    </Modal>
   );
 }
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export default function CourseManagement() {
-  const { courses, paidByCourse } = useLoaderData<typeof loader>();
+  const { courses, paidByCourse, ownedByCourse } = useLoaderData<typeof loader>();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   /** The course the admin is about to delete, or null when the dialog is shut. */
   const [pendingDelete, setPendingDelete] = useState<any | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const fetcher = useFetcher<typeof action>();
-  const toggleFetcher = useFetcher();
+  const [notice, setNotice] = useState<{ ok: string } | null>(null);
+  const toggleFetcher = useFetcher<typeof action>();
 
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <h1 className="text-2xl font-semibold text-gray-900">Course Library</h1>
+        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-brand-navy">Course Library</h1>
         <button
           onClick={() => setIsCreateOpen(true)}
           className="flex items-center gap-2 bg-brand-navy text-white px-4 py-2 rounded-lg font-medium text-sm hover:bg-brand-navy-dark transition-colors shadow-sm"
@@ -428,11 +415,7 @@ export default function CourseManagement() {
         </button>
       </div>
 
-      {fetcher.data && "error" in fetcher.data && fetcher.data.error && (
-        <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg px-4 py-3 text-sm">
-          {fetcher.data.error}
-        </div>
-      )}
+      <Notice results={[toggleFetcher.data, notice]} />
 
       {/* Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
@@ -483,14 +466,14 @@ export default function CourseManagement() {
               {/* Body */}
               <div className="p-4 flex-1 flex flex-col">
                 <h3
-                  className="text-sm font-semibold text-gray-900 mb-0.5 line-clamp-1 leading-snug"
+                  className="text-sm font-semibold text-gray-900 mb-0.5 line-clamp-2 leading-snug"
                   title={course.title}
                 >
                   {course.title}
                 </h3>
 
                 {(course.category || course.instructor) && (
-                  <div className="flex items-center gap-2 text-[11px] text-gray-400 mb-1.5 flex-wrap">
+                  <div className="flex items-center gap-2 text-[11px] text-gray-500 mb-1.5 flex-wrap">
                     {course.category && (
                       <span className="flex items-center gap-0.5">
                         <Tag size={10} /> {course.category}
@@ -511,15 +494,15 @@ export default function CourseManagement() {
                 )}
 
                 {course.courseType === "PAID" && course.price !== null && (
-                  <p className="text-xs font-semibold text-amber-600 mb-2">
+                  <p className="text-xs font-semibold text-amber-700 mb-2">
                     ${course.price.toFixed(2)} USD
                   </p>
                 )}
 
-                <div className="flex gap-3 text-xs text-gray-400 mb-3">
-                  <span>{course._count.licenses} licences</span>
+                <div className="flex gap-3 text-xs text-gray-500 mb-3">
+                  <span>{course._count.licenses} licenses</span>
                   <span>·</span>
-                  <span>{course._count.progress} enrolled</span>
+                  <span>{course._count.enrollments} enrolled</span>
                   <span>·</span>
                   <span>{course._count.modules} modules</span>
                 </div>
@@ -538,9 +521,10 @@ export default function CourseManagement() {
                     <input type="hidden" name="status" value={isPublished ? "DRAFT" : "PUBLISHED"} />
                     <button
                       type="submit"
+                      onClick={(e) => { if (e.detail > 1) e.preventDefault(); }}
                       className={`flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors border ${
                         isPublished
-                          ? "text-gray-400 hover:text-gray-600 hover:bg-gray-50 border-transparent hover:border-gray-200"
+                          ? "text-gray-600 hover:text-gray-800 hover:bg-gray-50 border-transparent hover:border-gray-200"
                           : "text-brand-green hover:text-brand-green-dark hover:bg-brand-green/10 border-transparent hover:border-brand-green/20"
                       }`}
                     >
@@ -558,7 +542,7 @@ export default function CourseManagement() {
                   <button
                     type="button"
                     onClick={() => setPendingDelete(course)}
-                    className="flex items-center gap-1 text-red-400 hover:text-red-600 hover:bg-red-50 px-2 py-1 rounded-lg text-xs font-medium border border-transparent hover:border-red-100"
+                    className="flex items-center gap-1 text-red-600 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded-lg text-xs font-medium border border-transparent hover:border-red-100"
                   >
                     <Trash2 size={12} /> Delete
                   </button>
@@ -587,37 +571,14 @@ export default function CourseManagement() {
         )}
       </div>
 
-      {notice && (
-
-        <div className="rounded-lg bg-green-50 border border-green-200 text-green-800 px-4 py-2.5 text-sm flex items-start gap-2">
-
-          <span className="flex-1">{notice}</span>
-
-          <button onClick={() => setNotice(null)} className="text-green-700/60 hover:text-green-900" aria-label="Dismiss">
-
-            <X size={14} />
-
-          </button>
-
-        </div>
-
-      )}
-
-
       {pendingDelete && (
-
         <DeleteCourseDialog
-
           course={pendingDelete}
-
           paidKeys={paidByCourse[pendingDelete.id] ?? 0}
-
+          owned={ownedByCourse[pendingDelete.id]}
           onClose={() => setPendingDelete(null)}
-
-          onDone={setNotice}
-
+          onDone={(ok) => setNotice({ ok })}
         />
-
       )}
 
       {isCreateOpen && (

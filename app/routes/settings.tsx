@@ -96,7 +96,7 @@ export default function Settings() {
 
   return (
     <div className="space-y-8 max-w-3xl">
-      <h1 className="text-2xl font-semibold text-gray-900">Settings</h1>
+      <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-brand-navy">Settings</h1>
 
       {actionData && "info" in actionData && actionData.info && (
         <div className="bg-blue-50 border border-blue-200 text-blue-800 rounded-lg px-4 py-3 text-sm">
@@ -181,7 +181,7 @@ export default function Settings() {
               Copy
             </button>
           </div>
-          <p className="text-xs text-gray-400 mt-2">
+          <p className="text-xs text-gray-500 mt-2">
             Register this <strong>same URL</strong> in your Shopify admin under{" "}
             <a
               href={`https://${shopifyDomain}/admin/settings/notifications`}
@@ -194,7 +194,7 @@ export default function Settings() {
             three times, once for each event, with the format set to{" "}
             <strong>JSON</strong>:
           </p>
-          <ul className="text-xs text-gray-400 mt-1.5 space-y-0.5 list-disc pl-5">
+          <ul className="text-xs text-gray-500 mt-1.5 space-y-0.5 list-disc pl-5">
             <li>
               <strong>orders/paid</strong> (Order payment) — creates the
               license keys and emails them to the buyer
@@ -208,7 +208,7 @@ export default function Settings() {
               every key of the order
             </li>
           </ul>
-          <p className="text-xs text-gray-400 mt-1.5">
+          <p className="text-xs text-gray-500 mt-1.5">
             A refund or cancellation revokes the matching keys automatically
             and emails you the list. A key revoked by mistake can be restored on
             the{" "}
