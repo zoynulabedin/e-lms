@@ -35,7 +35,9 @@ import {
   typedOrderNumber,
 } from "../utils/manual-order";
 import { orderTitles, seatOf } from "../utils/org-inventory";
-import { describeRecord } from "../utils/organizations";
+import { describeRecord, sharedNames } from "../utils/organizations";
+import { OrderNumber } from "../components/OrderNumber";
+import { ScrollTable } from "../components/ScrollTable";
 import { useCallback, useState, useEffect, type ChangeEvent, type ReactNode } from "react";
 import { Email } from "../components/Email";
 import { Menu, menuItem } from "../components/Menu";
@@ -206,7 +208,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     }),
     prisma.organization.findMany({
       orderBy: { name: "asc" },
-      select: { id: true, name: true, contactEmail: true, shopifyCustomerId: true },
+      select: { id: true, name: true, contactEmail: true, shopifyCustomerId: true, createdAt: true },
     }),
     prisma.shopifyOrder.findMany({
       orderBy: [{ processedAt: "desc" }, { orderId: "desc" }],
@@ -1719,11 +1721,11 @@ export default function LicenseManagement() {
     }
     return params.size ? `/licenses?${params}` : "/licenses";
   };
-  // Organizations are ordered by name. Distinguish identical names in both selectors.
-  const organizationOptions = organizations.map((org, index) => {
-    const duplicate = [organizations[index - 1], organizations[index + 1]].some((o) => o?.name.trim() === org.name.trim());
-    return <option key={org.id} value={org.id}>{duplicate ? describeRecord(org) : org.name}</option>;
-  });
+  // Distinguish identical names in both selectors.
+  const shared = sharedNames(organizations);
+  const organizationOptions = organizations.map((org) => (
+    <option key={org.id} value={org.id}>{shared(org) ? describeRecord(org) : org.name}</option>
+  ));
 
   return (
     <div className="space-y-4">
@@ -1862,7 +1864,8 @@ export default function LicenseManagement() {
         </div>
 
         {/* "relative" keeps the hidden labels inside from widening the page on a phone. */}
-        <div className="relative mx-3 overflow-x-auto">
+        <div className="mx-3">
+        <ScrollTable label="License keys" className="relative">
           <table className="min-w-full">
             <thead className="bg-stone-100">
               <tr>
@@ -1924,7 +1927,7 @@ export default function LicenseManagement() {
                           title={`${isManualOrderId(license.shopifyOrderId) ? "Manual order" : `Shopify order id ${license.shopifyOrderId}`} - show every key from this order`}
                           className="-my-2 inline-block py-2 font-semibold text-brand-navy hover:underline"
                         >
-                          {license.shopifyOrderName ?? `#${license.shopifyOrderId}`}
+                          <OrderNumber>{license.shopifyOrderName ?? `#${license.shopifyOrderId}`}</OrderNumber>
                         </Link>
                       ) : (
                         <span className="text-gray-400">—</span>
@@ -2108,6 +2111,7 @@ export default function LicenseManagement() {
               )}
             </tbody>
           </table>
+        </ScrollTable>
         </div>
 
         <div className="px-4 py-3 border-t border-gray-200 flex flex-wrap items-center justify-between gap-3">

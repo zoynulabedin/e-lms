@@ -5,6 +5,8 @@ import { chargebackLabel, OPEN_CHARGEBACK, PENDING_CHARGEBACK, resolveQuestion }
 import { orderLines } from "../utils/org-inventory";
 import { prisma } from "../utils/db.server";
 import { Email } from "../components/Email";
+import { OrderNumber } from "../components/OrderNumber";
+import { ScrollTable } from "../components/ScrollTable";
 import { Notice } from "../components/Notice";
 import { toFirstField, useDraft } from "../components/useDraft";
 import { requireAdmin } from "../utils/auth.server";
@@ -307,7 +309,8 @@ export default function Orders() {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="[&>p]:px-3 [&>p]:pt-2">
+        <ScrollTable label="Orders">
           <table className="min-w-full divide-y divide-gray-200 text-sm">
             <thead className="bg-gray-50">
               <tr>
@@ -332,7 +335,7 @@ export default function Orders() {
                   return (
                     <tr key={o.orderId} className="align-top hover:bg-gray-50">
                       <td className="px-3 py-3 whitespace-nowrap">
-                        <p className="min-w-26 whitespace-normal [overflow-wrap:anywhere] font-semibold text-gray-900">{o.orderName ?? `#${o.orderId}`}</p>
+                        <p className="whitespace-normal font-semibold text-gray-900"><OrderNumber>{o.orderName ?? `#${o.orderId}`}</OrderNumber></p>
                         <p className="text-[11px] text-gray-500">{o.manual ? "Manual order" : `id ${o.orderId}`}</p>
                         <p className="text-[11px] text-gray-500">{new Date(o.processedAt).toLocaleString("en-US", { timeZone: "UTC", dateStyle: "short", timeStyle: "short" })} UTC</p>
                       </td>
@@ -425,6 +428,7 @@ export default function Orders() {
               )}
             </tbody>
           </table>
+        </ScrollTable>
         </div>
 
         {totalPages > 1 && (

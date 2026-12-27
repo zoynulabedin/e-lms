@@ -6,6 +6,8 @@ import { requireAdmin } from "../utils/auth.server";
 import { chargebackLabel, isPlaceholderEmail, OPEN_CHARGEBACK, PENDING_CHARGEBACK } from "../utils/license";
 import { orderTitles } from "../utils/org-inventory";
 import { unmatchedRecords } from "../utils/organizations";
+import { OrderNumber } from "../components/OrderNumber";
+import { ScrollTable } from "../components/ScrollTable";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireAdmin(request);
@@ -184,6 +186,7 @@ export default function Dashboard() {
               </div>
             ))}
           </dl>
+          <p className="mt-3 text-xs italic text-gray-500">Pending licenses are not in use yet: available or invited.</p>
         </section>
 
         <section className={card}>
@@ -219,7 +222,7 @@ export default function Dashboard() {
             <h2 className={heading}>Recent orders</h2>
             <Link to="/orders" className={more}>View orders <ArrowRight size={14} /></Link>
           </div>
-          <div className="mt-3 overflow-x-auto">
+          <ScrollTable label="Recent orders" className="mt-3">
             <table className={table}>
               <thead className={tableHead}>
                 <tr>
@@ -231,9 +234,9 @@ export default function Dashboard() {
               <tbody className="divide-y divide-gray-100">
                 {orders.map((order) => (
                   <tr key={order.id}>
-                    <td className="min-w-26 [overflow-wrap:anywhere]">
+                    <td>
                       <Link to={`/orders?q=${encodeURIComponent(order.number)}`} className="font-semibold text-ig-green hover:underline">
-                        {order.number}
+                        <OrderNumber>{order.number}</OrderNumber>
                       </Link>
                     </td>
                     <td className="min-w-32 [overflow-wrap:anywhere]">
@@ -253,7 +256,7 @@ export default function Dashboard() {
                 {!orders.length && <tr><td colSpan={5}>No orders yet.</td></tr>}
               </tbody>
             </table>
-          </div>
+          </ScrollTable>
         </section>
 
         <section className={card}>

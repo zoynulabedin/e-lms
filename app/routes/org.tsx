@@ -13,6 +13,8 @@ import { readAddresses } from "../utils/addresses";
 import { bundlesOf, inventoryByCourseAndOrder, learnersByName, onLinesOf, orderHistory, seatOf, type Inventory } from "../utils/org-inventory";
 import { DashboardShell } from "../components/DashboardShell";
 import { Email } from "../components/Email";
+import { OrderNumber } from "../components/OrderNumber";
+import { ScrollTable } from "../components/ScrollTable";
 import { Notice } from "../components/Notice";
 import { toFirstField } from "../components/useDraft";
 import { AlsoInBundle, OrgDashboard, OrgOrders, OrgHelp, SummaryCards, ExportLink, useFilters } from "../components/OrgDashboard";
@@ -444,7 +446,7 @@ function InviteLearners({ inventory, courseId, orderId, invite }: InviteProps) {
         {" "}To resend or cancel an invitation, open Learner Progress below.
       </p>
       <invite.Form method="post" action="/org/licenses" onSubmit={(e) => { if (busy) e.preventDefault(); }}
-        className="mt-3 grid gap-3 items-start text-sm font-semibold lg:grid-cols-[1.7fr_1fr] min-[87.5rem]:grid-cols-[2.1fr_0.75fr_1.3fr_auto]">
+        className="mt-3 grid gap-3 items-start text-sm font-semibold lg:grid-cols-[1.7fr_1fr] min-[87.5rem]:grid-cols-[1.9fr_0.85fr_1.3fr_auto]">
         <input type="hidden" name="intent" value="invite" />
         <label className="min-w-0">Course
           <select name="offer" required value={chosen} onChange={e => setChosen(e.target.value)} className={control}>
@@ -585,15 +587,15 @@ function LicenseTable({ licenses, none }: Pick<LicenseView, "licenses"> & { none
   const [rows, pager] = usePager(licenses, 5);
   return (
     <>
-      <div className="overflow-x-auto">
+      <ScrollTable label="License inventory" pin>
         <table className={`${table} [&_th]:px-3 [&_td]:px-3`}>
           <TableHead labels={["License", "Order", "Course", "Assigned learner", "Status"]} />
           <tbody className="divide-y divide-gray-200">
             {rows.map(l => (
               <tr key={l.id}>
                 <td className="whitespace-nowrap font-bold text-brand-navy">{l.label}</td>
-                <td className="min-w-30 [overflow-wrap:anywhere]">{l.order || "—"}</td>
-                <td className="min-w-56 lg:min-w-36">{l.course}{l.bundle && <p className="text-xs text-gray-600">{l.bundle}</p>}</td>
+                <td>{l.order ? <OrderNumber>{l.order}</OrderNumber> : "—"}</td>
+                <td className="min-w-40 sm:min-w-56 lg:min-w-36">{l.course}{l.bundle && <p className="text-xs text-gray-600">{l.bundle}</p>}</td>
                 <td>{l.name ?? (l.email ? <Email address={l.email} /> : "—")}{l.name && <p className="text-xs text-gray-600"><Email address={l.email} /></p>}</td>
                 <td><StatusBadge state={l.state} /></td>
               </tr>
@@ -601,7 +603,7 @@ function LicenseTable({ licenses, none }: Pick<LicenseView, "licenses"> & { none
             {!licenses.length && <tr><td colSpan={5}>{none}</td></tr>}
           </tbody>
         </table>
-      </div>
+      </ScrollTable>
       {pager}
     </>
   );
@@ -617,15 +619,21 @@ function LearnerTable({ licenses, none }: Pick<LicenseView, "licenses"> & { none
   const [rows, pager] = usePager(learners, 10, ` · ${people} ${people === 1 ? "learner" : "learners"}`);
   return (
     <>
-      <div className="overflow-x-auto">
+      <ScrollTable label="Learner progress" pin>
         <table className={`${table} [&_th]:px-2 [&_td]:px-2`}>
           <TableHead labels={["Learner", "Course", "Order", "Status", "Progress", "Completed", "Last activity", "Actions"]} />
           <tbody className="divide-y divide-gray-200">
             {rows.map(l => (
               <tr key={l.id}>
-                <td className="font-medium">{l.name ?? <Email address={l.email} />}{l.name && <p className="text-xs font-normal text-gray-600"><Email address={l.email} /></p>}</td>
-                <td className="min-w-56 lg:min-w-36">{l.course}{l.bundle && <p className="text-xs text-gray-600">{l.bundle}</p>}</td>
-                <td className="min-w-28 [overflow-wrap:anywhere]">{l.order || "—"}</td>
+                <td className="font-medium">
+                  {/* Narrow on a phone, where this column stays in view. */}
+                  <div className="max-sm:w-32">
+                    {l.name ?? <Email address={l.email} tight />}
+                    {l.name && <p className="text-xs font-normal text-gray-600"><Email address={l.email} tight /></p>}
+                  </div>
+                </td>
+                <td className="min-w-40 sm:min-w-56 lg:min-w-36">{l.course}{l.bundle && <p className="text-xs text-gray-600">{l.bundle}</p>}</td>
+                <td>{l.order ? <OrderNumber>{l.order}</OrderNumber> : "—"}</td>
                 <td>
                   <StatusBadge state={l.state} />
                   {l.since && l.state !== "REVOKED" && <p className="mt-1 text-xs text-gray-600">{day(l.since)}</p>}
@@ -648,7 +656,7 @@ function LearnerTable({ licenses, none }: Pick<LicenseView, "licenses"> & { none
             {!rows.length && <tr><td colSpan={8}>{none}</td></tr>}
           </tbody>
         </table>
-      </div>
+      </ScrollTable>
       {pager}
     </>
   );

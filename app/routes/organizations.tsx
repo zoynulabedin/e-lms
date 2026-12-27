@@ -8,7 +8,8 @@ import { requireAdmin, hashPassword, hashToken } from "../utils/auth.server";
 import { sendOrgManagerInviteEmail } from "../utils/email.server";
 import { emailFormatError } from "../utils/registration.server";
 import { readAddresses } from "../utils/addresses";
-import { describeRecord, unmatchedRecords } from "../utils/organizations";
+import { describeRecord, recordOrigin, sharedNames, unmatchedRecords } from "../utils/organizations";
+import { ScrollTable } from "../components/ScrollTable";
 import { Menu, menuItem } from "../components/Menu";
 import { Modal } from "../components/Modal";
 import { Notice } from "../components/Notice";
@@ -96,7 +97,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     prisma.organization.findMany({
       orderBy: [{ name: "asc" }, { createdAt: "asc" }],
       select: {
-        id: true, name: true, contactEmail: true, shopifyCustomerId: true,
+        id: true, name: true, contactEmail: true, shopifyCustomerId: true, createdAt: true,
         _count: { select: { licenses: true, orders: true, managers: true } },
       },
     }),
@@ -376,6 +377,7 @@ export default function Organizations() {
     if (show) params.set("show", show);
     return `?${params}`;
   }
+  const shared = sharedNames(mergeChoices);
   const firstPage = Math.max(1, Math.min(page - 2, totalPages - 4));
   const pageButton = "rounded-md border border-gray-200 px-3 py-1.5 font-semibold hover:bg-gray-50";
 
@@ -420,7 +422,7 @@ export default function Organizations() {
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
+            <ScrollTable label="Organizations">
               <table className="min-w-full text-sm text-center tabular-nums">
                 <thead className="bg-stone-100 text-xs text-stone-700 uppercase">
                   <tr>
@@ -430,28 +432,41 @@ export default function Organizations() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-200">
-                  {orgs.map((o) => (
+                  {orgs.map((o) => {
+                    // Records with the same name also say where they come from.
+                    const twin = shared(o);
+                    const title = twin ? describeRecord(o) : o.name;
+                    return (
                     <tr key={o.id} className="hover:bg-gray-50">
                       <th scope="row" className="px-2 xl:px-3 py-3 text-left min-w-52 max-w-xs break-words">
                         {o.name}
-                        {o.contactEmail && <p className="text-xs text-gray-500 font-normal break-all">{o.contactEmail}</p>}
+                        <p className="text-xs text-gray-500 font-normal break-all">{o.contactEmail ?? "No contact email"}</p>
+                        {twin && (
+                          <p className="text-xs text-gray-600 font-normal">
+                            {recordOrigin(o)}
+                            {!o.contactEmail && o.managers.length > 0 && ` · manager ${o.managers[0].email}`}
+                          </p>
+                        )}
                       </th>
                       <td>{o.managers.length}</td>
                       <td>{o.seats.issued}</td>
-                      <td>{o.seats.pending}</td>
+                      <td>
+                        {o.seats.pending}
+                        {o.seats.invited > 0 && <p className="text-xs text-gray-600">{o.seats.invited} invited</p>}
+                      </td>
                       <td>{o.seats.active}</td>
                       <td>{o.seats.revoked}</td>
                       <td>
-                        <Link to={`/orders?organizationId=${encodeURIComponent(o.id)}`} aria-label={`${o.orderCount} orders for ${o.name}`} className="-m-2 p-2 underline font-semibold">
+                        <Link to={`/orders?organizationId=${encodeURIComponent(o.id)}`} aria-label={`${o.orderCount} orders for ${title}`} className="-m-2 p-2 underline font-semibold">
                           {o.orderCount}
                         </Link>
                       </td>
                       <td className="px-2 xl:px-3">
                         <div className="flex items-center justify-center gap-4 font-semibold">
-                          <Link to={`/licenses?organizationId=${encodeURIComponent(o.id)}`} aria-label={`Keys for ${o.name}`} className="-m-2 inline-flex items-center gap-1 p-2 hover:underline">
+                          <Link to={`/licenses?organizationId=${encodeURIComponent(o.id)}`} aria-label={`Keys for ${title}`} className="-m-2 inline-flex items-center gap-1 p-2 hover:underline">
                             <Key size={14} /> Keys
                           </Link>
-                          <Menu label={`Manage ${o.name}`} button={<>Manage <ChevronDown size={15} /></>}
+                          <Menu label={`Manage ${title}`} button={<>Manage <ChevronDown size={15} /></>}
                             className="inline-flex items-center gap-3 rounded-md border border-gray-300 bg-white px-4 py-1.5 shadow-sm hover:bg-gray-50">
                             <button type="button" onClick={() => openEditor(o.id)} className={menuItem}><Pencil size={15} /> Edit Organization</button>
                             <button type="button" onClick={() => openEditor(o.id, true)} className={menuItem}><LinkIcon size={15} /> Link / Merge Organization</button>
@@ -459,10 +474,12 @@ export default function Organizations() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
-            </div>
+            </ScrollTable>
+            <p className="pb-3 pt-2 text-xs italic text-gray-500">Pending licenses are not in use yet: available or invited.</p>
             <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-gray-200 text-sm">
               <span role="status" className="text-gray-600">
                 Showing {(page - 1) * PER_PAGE + 1}–{(page - 1) * PER_PAGE + orgs.length} of {totalCount} {totalCount === 1 ? "organization" : "organizations"}
@@ -506,7 +523,7 @@ export default function Organizations() {
             {org && (
               <p className="text-xs text-gray-600">
                 Created {new Date(org.createdAt).toLocaleDateString("en-US", { timeZone: "UTC" })}
-                {org.shopifyCustomerId && ` · Shopify customer ${org.shopifyCustomerId}`}<br />
+                {` · ${org.shopifyCustomerId ? `Shopify customer ${org.shopifyCustomerId}` : "Not linked to Shopify"}`}<br />
                 {org.additionalContacts.length > 0 && <>Other contacts: {org.additionalContacts.join(", ")}<br /></>}
                 {org.seats.active} in use · {org.seats.invited} invited · {org.seats.available} available
               </p>
@@ -586,7 +603,7 @@ function MergeOrganization({ org, choices, fetcher }: {
   return (
     <div className="space-y-5 text-sm">
       <fetcher.Form method="post" className="space-y-3">
-        <p>Combine <strong>{org.name}</strong> with another record of the same organization.</p>
+        <p>Combine <strong>{describeRecord(org)}</strong> with another record of the same organization.</p>
         <label className="block space-y-1">
           <span className="font-semibold">Organization to combine with</span>
           <select required value={otherId} onChange={(e) => choose(e.target.value)} className={field}>

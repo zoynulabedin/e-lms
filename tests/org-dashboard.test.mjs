@@ -194,3 +194,24 @@ test("CSV exports follow the page filters and stay inside the manager's organiza
   const { csvCell } = loadModule("utils/csv.ts", {});
   assert.equal(csvCell('=HYPERLINK("x")'), `"'=HYPERLINK(""x"")"`);
 });
+
+test("the figures have the same names and explanations on every page", async () => {
+  for (const path of ["/org", "/org/licenses", "/org/orders"]) {
+    const { html } = await portal().view(path);
+    assert.match(html, /<dt[^>]*>Total issued<\/dt>/, path);
+    assert.match(html, /<dt[^>]*>Available<\/dt><dd[^>]*>\d+<\/dd><dd[^>]*>Unassigned</, path);
+    assert.match(html, /<dt[^>]*>Active<\/dt><dd[^>]*>\d+<\/dd><dd[^>]*>Assigned</, path);
+    if (path !== "/org/orders") assert.match(html, /<dt[^>]*>Invited<\/dt><dd[^>]*>1<\/dd><dd[^>]*>Reserved, not yet accepted</, path);
+    assert.doesNotMatch(html, />Pending</, path);
+  }
+});
+
+test("records with the same name are told apart, whatever the letter case", () => {
+  const { sharedNames, unmatchedRecords, describeRecord } = loadModule("utils/organizations.ts", {});
+  const record = (name, shopifyCustomerId, contactEmail, day) => ({ name, shopifyCustomerId, contactEmail, createdAt: `2026-12-${day}T00:00:00Z` });
+  const records = [record("Demo Academy", "123", "office@demo.test", "03"), record(" demo academy", null, null, "04"), record("Horizon", null, null, "05")];
+  assert.deepEqual(records.map(sharedNames(records)), [true, true, false]);
+  assert.deepEqual(unmatchedRecords(records), [records[1]]);
+  assert.equal(describeRecord(records[0]), "Demo Academy · office@demo.test · Shopify customer 123 · created 12/3/2026");
+  assert.match(describeRecord(records[1]), /no contact email · Not linked to Shopify · created 12\/4\/2026/);
+});

@@ -3,6 +3,8 @@ import { Form, Link, useSubmit } from "react-router";
 import { ChevronDown, ChevronRight, CircleCheck, Download, Layers, Mail, MessageCircleQuestion, Search, ShoppingCart, Users } from "lucide-react";
 import type { Balance, Inventory, orderHistory } from "../utils/org-inventory";
 import { Email } from "./Email";
+import { OrderNumber } from "./OrderNumber";
+import { ScrollTable } from "./ScrollTable";
 import { toFirstField, useDraft } from "./useDraft";
 
 type History = ReturnType<typeof orderHistory>;
@@ -12,20 +14,28 @@ const heading = "text-xl font-bold text-brand-navy-deeper";
 const link = "inline-flex items-center gap-1 font-semibold text-brand-navy hover:underline";
 const field = "mt-1 block w-full min-h-[38px] rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-normal text-gray-800";
 
-/** `overview` is the dashboard's version: a note under each figure, and a color for each. */
+/** What each state means, in the same words on every page. Together they make up all licenses issued. */
+const meaning = {
+  available: "Unassigned",
+  invited: "Reserved, not yet accepted",
+  active: "Assigned",
+  revoked: "Access withdrawn",
+};
+
+/** `overview` is the dashboard's version, with a color for each figure. */
 export function SummaryCards({ counts, overview = false }: { counts: Balance; overview?: boolean }) {
   const cards: [string, number, string, string][] = overview ? [
     ["Total issued", counts.issued, "text-brand-navy", ""],
-    ["Available", counts.available, "text-[#7a5410]", "Unassigned"],
-    ["Invited", counts.invited, "text-blue-800", "Awaiting acceptance"],
-    ["Active", counts.active, "text-ig-green", "Assigned"],
-    ["Revoked", counts.revoked, "text-red-800", "Access withdrawn"],
+    ["Available", counts.available, "text-[#7a5410]", meaning.available],
+    ["Invited", counts.invited, "text-blue-800", meaning.invited],
+    ["Active", counts.active, "text-ig-green", meaning.active],
+    ["Revoked", counts.revoked, "text-red-800", meaning.revoked],
   ] : [
-    ["Issued", counts.issued, "text-brand-navy", ""],
-    ["Available", counts.available, "text-ig-green", ""],
-    ["Invited", counts.invited, "text-brand-navy", ""],
-    ["Active", counts.active, "text-brand-navy", ""],
-    ["Revoked", counts.revoked, "text-brand-navy", ""],
+    ["Total issued", counts.issued, "text-brand-navy", ""],
+    ["Available", counts.available, "text-ig-green", meaning.available],
+    ["Invited", counts.invited, "text-brand-navy", meaning.invited],
+    ["Active", counts.active, "text-brand-navy", meaning.active],
+    ["Revoked", counts.revoked, "text-brand-navy", meaning.revoked],
   ];
   return (
     <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5 [&>:first-child]:sm:max-lg:col-span-2">
@@ -48,8 +58,8 @@ function OrderHistory({ history: { rows, number, courseId, availability, total }
   // The Orders page colors its figures; the dashboard's short version does not.
   const tint = (count: number, color: string) => (!compact && count ? `font-semibold ${color}` : "");
   return (
-    <div className="overflow-x-auto">
-      <table className={`w-full text-sm text-left [&_th]:py-2 [&_td]:py-2.5 ${compact ? "[&_th]:px-3 [&_td]:px-3" : "[&_th]:px-1.5 [&_td]:px-1.5 xl:[&_th]:px-2 xl:[&_td]:px-2"}`}>
+    <ScrollTable label="Order history" pin>
+      <table className={`w-full text-sm text-left [&_th]:py-2 [&_td]:py-2.5 [&_th]:px-1.5 [&_td]:px-1.5 ${compact ? "xl:[&_th]:px-3 xl:[&_td]:px-3" : "xl:[&_th]:px-2 xl:[&_td]:px-2"}`}>
         <thead className={`text-xs font-bold uppercase ${compact ? "bg-stone-100" : "bg-[#e3e9f2]"}`}>
           <tr>
             {columns.map(label => (
@@ -60,12 +70,12 @@ function OrderHistory({ history: { rows, number, courseId, availability, total }
         <tbody className="divide-y divide-gray-200">
           {rows.map(row => (
             <tr key={row.id}>
-              <th scope="row" className="min-w-26 text-brand-navy [overflow-wrap:anywhere]">
-                {row.number}
+              <th scope="row" className="text-brand-navy">
+                <OrderNumber>{row.number}</OrderNumber>
                 {compact && <span className="block whitespace-nowrap text-xs font-normal">{new Date(row.date).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" })}</span>}
               </th>
               {!compact && <td className="whitespace-nowrap">{new Date(row.date).toLocaleDateString("en-US", { timeZone: "UTC" })}</td>}
-              <td className="min-w-56 lg:min-w-36">{row.title || "—"}</td>
+              <td className="min-w-40 sm:min-w-56 lg:min-w-36">{row.title || "—"}</td>
               {!compact && <td>{row.status ?? "—"}</td>}
               <td className={`text-center ${compact ? "" : "font-semibold"}`}>{row.issued}</td>
               <td className={`text-center ${tint(row.available, "text-ig-green")}`}>{row.available}</td>
@@ -84,14 +94,14 @@ function OrderHistory({ history: { rows, number, courseId, availability, total }
         {!compact && rows.length > 0 && (
           <tfoot className="bg-[#e3e9f2] text-center font-bold">
             <tr>
-              <th scope="row" colSpan={4} className="text-left">Totals</th>
+              <th scope="row" className="text-left">Totals</th><td colSpan={3} />
               <td>{total.issued}</td><td className="text-[#0f6f3c]">{total.available}</td><td className="text-blue-700">{total.invited}</td>
               <td>{total.active}</td><td className="text-red-700">{total.revoked}</td><td />
             </tr>
           </tfoot>
         )}
       </table>
-    </div>
+    </ScrollTable>
   );
 }
 
@@ -213,8 +223,8 @@ export function OrgOrders({ history, courses, alsoIn }: {
   const metrics = [
     { label: "Orders", value: rows.length, icon: ShoppingCart },
     { label: "Total issued", value: total.issued, icon: Layers },
-    { label: "Available", value: total.available, icon: CircleCheck },
-    { label: "Active", value: total.active, icon: Users },
+    { label: "Available", value: total.available, icon: CircleCheck, note: meaning.available },
+    { label: "Active", value: total.active, icon: Users, note: meaning.active },
   ];
   return (
     <>
@@ -226,11 +236,12 @@ export function OrgOrders({ history, courses, alsoIn }: {
         <ExportLink filters={{ report: "orders", number, courseId, availability }} />
       </div>
       <dl className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {metrics.map(({ label, value, icon: Icon }) => (
+        {metrics.map(({ label, value, icon: Icon, note }) => (
           <div key={label} className="flex items-center gap-4 rounded-xl bg-[#0b2c50] px-5 py-4 text-white">
             <Icon size={24} className={label === "Available" ? "text-green-400" : ""} />
             <div className="sm:border-l sm:border-white/30 sm:pl-4">
               <dt className="text-sm font-semibold">{label}</dt><dd className="text-2xl font-bold">{value}</dd>
+              {note && <dd className="text-xs text-white/85">{note}</dd>}
             </div>
           </div>
         ))}
@@ -267,7 +278,7 @@ export function OrgOrders({ history, courses, alsoIn }: {
         <p role="status" className="sr-only">{rows.length} {rows.length === 1 ? "order" : "orders"}</p>
         <OrderHistory history={history} />
         <AlsoInBundle bundles={alsoIn} linkTo={id => `/org/orders?${new URLSearchParams({ courseId: id })}`} />
-        <p className="text-xs italic mt-4">Invited licenses are reserved and not available for reassignment.</p>
+        <p className="text-xs italic mt-4">Total issued = available + invited + active + revoked. Invited licenses are reserved and not available for reassignment.</p>
       </section>
     </>
   );
