@@ -72,10 +72,10 @@ const faqs = (SUPPORT_EMAIL: string): Array<{ q: string; a: React.ReactNode }> =
     q: "Can I use the same account on multiple devices?",
     a: (
       <>
-        By default, your account is limited to <strong>one active device</strong>{" "}
-        at a time — signing in on a new device will sign out the previous one.
-        If you need a higher device limit (e.g. you study on both a tablet and a
-        laptop), email us and we'll bump it.
+        Yes. By default, you can stay signed in on <strong>two devices</strong>{" "}
+        at a time. To use another one, sign out on one of them first, or ask for
+        the email link on the sign-in page that signs out your other devices. If
+        you need a higher device limit, email us and we'll raise it.
       </>
     ),
   },

@@ -304,9 +304,9 @@ export default function SessionsManagement() {
             <Link to="/users" className="font-semibold underline hover:text-amber-900">
               Users page
             </Link>{" "}
-            (default 1; 0 = unlimited). Signing in on one more device signs out
-            that account's least recently used session. Use the controls below
-            to force a logout or ban an account.
+            (default 2; 0 = unlimited). At the limit, a sign-in on another device
+            is refused until a device is signed out. The person can email
+            themselves a link that does this, or you can use Force Logout below.
           </p>
         </div>
       </div>
