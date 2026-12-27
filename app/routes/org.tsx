@@ -61,7 +61,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const user = await requireUser(request);
   const org = await managedOrg(user.id);
   if (!org) {
-    const message = `You're signed in as ${user.email}, and this account doesn't manage an organization.`;
+    const message = `You're signed in as ${user.email}, and this account isn't linked to an organization yet. ` +
+      `If it should be, write to ${SUPPORT_EMAIL_ADDRESS} and we'll link it.`;
     throw data({ message, otherAccount: true }, { status: 403 });
   }
 

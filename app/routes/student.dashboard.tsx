@@ -10,6 +10,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { prisma } from "../utils/db.server";
 import { requireUser } from "../utils/auth.server";
 import { getAccessibleCourseIds } from "../utils/access.server";
+import { SUPPORT_EMAIL_ADDRESS } from "../utils/email.server";
 import { getLatestVideos, toVideo, type YouTubeVideo } from "../utils/youtube.server";
 import { useState } from "react";
 import {
@@ -190,6 +191,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   return {
     user,
     managedOrg: managed?.organization?.name ?? null,
+    // Made for a manager, but not linked to an organization yet.
+    unlinkedSupport: user.role === "CORPORATE" && !managed?.organization ? SUPPORT_EMAIL_ADDRESS : null,
     myCourses,
     tiles,
     hasCertificates,
@@ -202,7 +205,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function StudentDashboard() {
-  const { user, managedOrg, myCourses, tiles, hasCertificates, resumeCourseId, resumeNext, latestVideos } =
+  const { user, managedOrg, unlinkedSupport, myCourses, tiles, hasCertificates, resumeCourseId, resumeNext, latestVideos } =
     useLoaderData<typeof loader>();
 
   const resume = resumeCourseId
@@ -272,6 +275,17 @@ export default function StudentDashboard() {
                 </span>
                 <span className="shrink-0 text-sm font-semibold text-brand-navy">Manage licenses &rarr;</span>
               </Link>
+            )}
+
+            {unlinkedSupport && (
+              <div role="note" className="mb-6 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-4 text-brand-navy relative z-10">
+                <p className="font-bold">Your account isn't linked to an organization yet</p>
+                <p className="mt-1 text-sm">
+                  That is why you don't see its licenses and learners here. Write to{" "}
+                  <a href={`mailto:${unlinkedSupport}`} className="font-semibold underline break-words">{unlinkedSupport}</a>{" "}
+                  and we'll link it.
+                </p>
+              </div>
             )}
 
             {/* ── Your Learning ────────────────────────────────────────────── */}

@@ -551,6 +551,22 @@ export async function sendPasswordResetEmail({
 
 }
 
+/** To an organization's contact who asked for a password reset but has no account (deleted, or never made). */
+export async function sendNoAccountEmail({ to, orgName }: { to: string; orgName: string }): Promise<EmailResult> {
+  return send("no account email", {
+    from: FROM,
+    to: [to],
+    replyTo: REPLY_TO,
+    subject: "Your password reset request",
+    html: card(
+      "There Is No Account Yet",
+      `<p style="margin:0 0 12px;">You asked to reset the password for <strong>${esc(to)}</strong>, but there is no account with this email address, so there is no password to reset.</p>
+       <p style="margin:0 0 12px;">You are the contact for <strong>${esc(orgName)}</strong>. If you should manage its licenses, reply to this email and we will send you a link to set your password.</p>
+       <p style="margin:0;font-size:13px;color:#6b7280;">If you didn't ask for this, you can ignore this email.</p>`,
+    ),
+  });
+}
+
 // ─── Shared layout for the account / order emails below ──────────────────────
 
 /** A simple branded card. `body` is trusted HTML built with esc() by the caller. */

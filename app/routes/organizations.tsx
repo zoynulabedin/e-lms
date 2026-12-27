@@ -140,7 +140,12 @@ async function addManager(org: { id: string; name: string }, email: string, admi
       data: { organizationId: org.id },
     });
     if (!assigned.count) {
-      return { problem: `${email} already manages ${user.organization?.name ?? "another organization"}. Remove them there first.` };
+      const other = user.organization?.name;
+      return {
+        problem: `${email} already manages ${other ?? "another organization"}. ` + (other && sameName(other, org.name)
+          ? "If it is the same organization, merge the two records: Manage › Link / Merge Organization."
+          : "Remove them there first."),
+      };
     }
   } else {
     ({ id: userId } = await prisma.user.create({
@@ -448,7 +453,14 @@ export default function Organizations() {
                           </p>
                         )}
                       </th>
-                      <td>{o.managers.length}</td>
+                      <td>
+                        {o.managers.length || (
+                          <button type="button" onClick={() => openEditor(o.id)} aria-label={`Add a manager to ${title}`}
+                            className="whitespace-nowrap px-2 py-1 text-xs font-semibold leading-snug text-amber-800">
+                            No manager <span className="block underline">Add a manager</span>
+                          </button>
+                        )}
+                      </td>
                       <td>{o.seats.issued}</td>
                       <td>
                         {o.seats.pending}
@@ -533,7 +545,17 @@ export default function Organizations() {
           {org && (
             <section className="pt-4 border-t border-gray-200 text-sm space-y-3">
               <h3 className="font-bold">Managers</h3>
-              {org.managers.length === 0 && <p className="text-amber-700">Add a manager so licenses can be assigned.</p>}
+              {org.managers.length === 0 && (
+                <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                  <p>Nobody can sign in for this organization yet. A manager gets an email with a link to sign in and assign licenses.</p>
+                  {org.contactEmail && (
+                    <button type="button" disabled={busy} className={`${primaryButton} max-w-full break-all`}
+                      onClick={() => fetcher.submit({ intent: "edit", orgId: org.id, name: org.name, managers: org.contactEmail!, addManager: "1" }, { method: "post", flushSync: true })}>
+                      <UserPlus size={14} className="shrink-0" /> Add {org.contactEmail}
+                    </button>
+                  )}
+                </div>
+              )}
               <ul className="space-y-2">
                 {org.managers.map((m) => (
                   <li key={m.id} className="flex items-center justify-between gap-4">

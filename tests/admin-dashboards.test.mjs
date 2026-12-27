@@ -511,6 +511,65 @@ test("managers are added one by one: refusals are reported apart, and unopened a
   assert.equal((await save({ managers: "" })).data.message, 'Saved changes to "School".');
 });
 
+test("a manager of another record with the same name is sent to the merge, and a record without a manager says so", async () => {
+  const org = { id: "ours", name: "Demo Academy", contactEmail: "buyer@example.test", additionalContacts: [] };
+  const { action, default: Directory } = loadRoute("organizations", {
+    requireAdmin, emailFormatError: () => null,
+    prisma: {
+      organization: { findUnique: () => org, updateMany: () => ({ count: 1 }) },
+      user: { findUnique: () => ({ id: "1", organization: { name: "demo academy" }, _count: { sessions: 1 } }), updateMany: () => ({ count: 0 }) },
+    },
+  });
+  const refused = await action(post({ intent: "edit", orgId: "ours", name: "Demo Academy", managers: "buyer@example.test", addManager: "1" }));
+  assert.match(refused.data.error, /already manages demo academy\. If it is the same organization, merge the two records/);
+
+  const row = { ...org, shopifyCustomerId: "123", createdAt: "2026-12-20", merges: [], orderCount: 1, seats: { issued: 3, pending: 3, active: 0, revoked: 0, invited: 0, available: 3 } };
+  const page = (managers) => renderRoute(Directory, {
+    orgs: [{ ...row, managers }], mergeChoices: [row], q: "", focus: null, show: "", total: 1, totalCount: 1, page: 1, totalPages: 1,
+  }, "/organizations");
+  assert.match(page([]), /No manager.*Add a manager/);
+  assert.doesNotMatch(page([{ id: "m", email: "m@example.test" }]), /No manager/);
+});
+
+test("a corporate account is made for an organization, can be linked later, and the last manager's deletion is reported", async () => {
+  const organizations = { school: { id: "school", name: "School", _count: { managers: 0 } } };
+  const accounts = { ann: { email: "ann@example.test", role: "CORPORATE", organizationId: null, _count: { sessions: 1 } } };
+  const created = [], updated = [];
+  const prisma = {
+    $transaction: (run) => typeof run === "function" ? run(prisma) : Promise.all(run),
+    $queryRaw: () => [{ email: "ann@example.test" }],
+    organization: { findUnique: ({ where }) => organizations[where.id] ?? null },
+    user: {
+      findUnique: ({ where }) => accounts[where.id] ?? null, findFirst: () => null, delete: () => {},
+      create: ({ data }) => created.push(data), update: ({ data }) => updated.push(data),
+    },
+    userSession: { deleteMany: () => {}, updateMany: () => {} },
+    license: { findMany: () => [], updateMany: () => ({ count: 0 }) },
+  };
+  const { action } = loadRoute("users", { requireAdmin, prisma, hashPassword: () => "hash", revokedFields: () => ({}) });
+  const create = (fields) => action(post({ intent: "create_user", name: "Ann", email: "Ann@Example.test", password: "long enough", ...fields }));
+  assert.match((await create({ role: "CORPORATE", organizationId: "" })).data.error, /Choose the organization/);
+  assert.match((await create({ role: "CORPORATE", organizationId: "gone" })).data.error, /no longer exists/);
+  assert.equal(created.length, 0);
+  assert.equal((await create({ role: "CORPORATE", organizationId: "school" })).data.message, 'User ann@example.test created. They manage "School".');
+  assert.equal((await create({ role: "STUDENT", organizationId: "school" })).data.message, "User ann@example.test created.");
+  assert.deepEqual(created.map((u) => [u.role, u.organizationId]), [["CORPORATE", "school"], ["STUDENT", null]]);
+
+  const edit = (fields) => action(post({ intent: "edit_user", userId: "ann", name: "Ann", email: "ann@example.test", role: "CORPORATE", ...fields }));
+  assert.match((await edit({ organizationId: "school" })).data.message, /They now manage "School"\.$/);
+  // A form without the field leaves the organization alone.
+  assert.equal((await edit({})).data.message, "Saved changes to ann@example.test.");
+  accounts.ann.organizationId = "school";
+  assert.match((await edit({ organizationId: "" })).data.message, /no longer manage an organization\.$/);
+  assert.match((await edit({ organizationId: "gone" })).data.error, /no longer exists/);
+  assert.deepEqual(updated.map((u) => u.organizationId), ["school", undefined, null]);
+
+  const remove = async () => (await action(post({ intent: "delete_user", userId: "ann" }))).data.message;
+  assert.match(await remove(), /"School" has no manager now, so nobody can sign in for it/);
+  organizations.school._count.managers = 1;
+  assert.equal(await remove(), "User ann@example.test deleted.");
+});
+
 test("a wrong Shopify customer can be unlinked, but only the one the admin was looking at", async () => {
   const organization = { shopifyCustomerId: "12345" };
   const { action } = loadRoute("organizations", { requireAdmin, prisma: { organization: {

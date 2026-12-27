@@ -6,6 +6,7 @@ import { prisma } from "../utils/db.server";
 import { requireAdmin, hashPassword, getCurrentSessionTokenHash, generateLicenseKey } from "../utils/auth.server";
 import { revokedFields } from "../utils/license.server";
 import { REVOKE_REASON, PLACEHOLDER_EMAIL } from "../utils/license";
+import { describeRecord } from "../utils/organizations";
 import { Modal } from "../components/Modal";
 import { Notice } from "../components/Notice";
 import {
@@ -30,6 +31,7 @@ import {
   ChevronUp,
   Pencil,
   Trash2,
+  Building2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -104,13 +106,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
   const page = Math.min(requestedPage, totalPages);
 
-  const users = await prisma.user.findMany({
+  const [users, organizations] = await Promise.all([prisma.user.findMany({
     where,
     orderBy: { createdAt: "desc" },
     // Loader data is serialized into the page - never ship hashes or secrets.
     omit: { passwordHash: true, mfaSecret: true, mfaLastStep: true },
     include: {
       _count: { select: { licenses: true, progress: true } },
+      organization: { select: { id: true, name: true, _count: { select: { managers: true } } } },
       sessions: {
         where: { isActive: true, expiresAt: { gt: new Date() } },
         orderBy: { lastActiveAt: "desc" },
@@ -119,15 +122,28 @@ export async function loader({ request }: LoaderFunctionArgs) {
     },
     take: PER_PAGE,
     skip: (page - 1) * PER_PAGE,
-  });
+  }),
+  // What a corporate account can be linked to, in the Create and Edit dialogs.
+  prisma.organization.findMany({
+    orderBy: [{ name: "asc" }, { createdAt: "asc" }],
+    select: { id: true, name: true, contactEmail: true, additionalContacts: true, shopifyCustomerId: true, createdAt: true },
+  })]);
 
-  return { users, q, roleFilter, page, totalPages, total };
+  return { users, organizations, q, roleFilter, page, totalPages, total };
 }
 
 // ── Action ────────────────────────────────────────────────────────────────────
 
 /** A row left on screen after its account was deleted (another tab, another admin). */
 const userNotFound = () => data({ error: "User not found." }, { status: 404 });
+
+const noSuchOrganization = () => data({ error: "That organization no longer exists. Reload the page and choose again." }, { status: 400 });
+
+/** The organization chosen in the Create or Edit dialog: null for none, undefined when it is gone. */
+async function chosenOrganization(form: FormData) {
+  const id = String(form.get("organizationId") || "");
+  return id ? (await prisma.organization.findUnique({ where: { id }, select: { id: true, name: true } })) ?? undefined : null;
+}
 
 export async function action({ request }: ActionFunctionArgs) {
   const admin = await requireAdmin(request);
@@ -175,19 +191,28 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
     if (!isRole(role)) return data({ error: "Invalid role." }, { status: 400 });
+    const organization = role === "CORPORATE" ? await chosenOrganization(formData) : null;
+    if (organization === undefined) return noSuchOrganization();
+    // Without one the account signs in to an empty learner page.
+    if (role === "CORPORATE" && !organization) {
+      return data({ error: "Choose the organization this person manages." }, { status: 400 });
+    }
     const existing = await prisma.user.findUnique({ where: { email } });
     if (existing) {
       return data({ error: "An account with this email already exists." }, { status: 409 });
     }
     const passwordHash = await hashPassword(password);
     try {
-      await prisma.user.create({ data: { name, email, passwordHash, role } });
+      await prisma.user.create({ data: { name, email, passwordHash, role, organizationId: organization?.id ?? null } });
     } catch (e: any) {
       if (e?.code === "P2002")
         return data({ error: "An account with this email already exists." }, { status: 409 });
       throw e;
     }
-    return data({ success: true, message: `User ${email} created.` });
+    return data({
+      success: true,
+      message: `User ${email} created.` + (organization ? ` They manage "${organization.name}".` : ""),
+    });
   }
 
   if (intent === "change_role") {
@@ -313,7 +338,14 @@ export async function action({ request }: ActionFunctionArgs) {
     const conflict = await prisma.user.findFirst({ where: { email, NOT: { id: userId } } });
     if (conflict) return data({ error: "That email is already used by another account." }, { status: 409 });
 
-    const updateData: { name: string; email: string; role?: Role; passwordHash?: string } = { name, email };
+    // Only sent for an account that manages, or can manage, an organization.
+    const choosesOrganization = formData.has("organizationId");
+    const organization = choosesOrganization ? await chosenOrganization(formData) : null;
+    if (organization === undefined) return noSuchOrganization();
+    const organizationId = choosesOrganization ? organization?.id ?? null : target.organizationId;
+
+    const updateData: { name: string; email: string; organizationId?: string | null; role?: Role; passwordHash?: string } = { name, email };
+    if (choosesOrganization) updateData.organizationId = organizationId;
     if (isRole(role)) updateData.role = role;
     if (password.length >= 8) {
       updateData.passwordHash = await hashPassword(password);
@@ -354,10 +386,12 @@ export async function action({ request }: ActionFunctionArgs) {
     }
     // A manager who has never signed in waits for the set-password link, and
     // the one that went to the old address has just stopped working.
-    const waiting = emailChanged && target.organizationId && !target._count.sessions;
+    const waiting = emailChanged && organizationId && !target._count.sessions;
+    const linked = organizationId === target.organizationId ? ""
+      : organization ? ` They now manage "${organization.name}".` : " They no longer manage an organization.";
     return data({
       success: true,
-      message: `Saved changes to ${email}.` + (waiting
+      message: `Saved changes to ${email}.` + linked + (waiting
         ? " No email was sent. To send them a new link to set their password, add this address again under Organizations › Manage › Edit Organization."
         : ""),
     });
@@ -434,6 +468,12 @@ export async function action({ request }: ActionFunctionArgs) {
       return { email, returned, revoked };
     });
     if (!result) return userNotFound();
+    const organization = target.organizationId
+      ? await prisma.organization.findUnique({
+          where: { id: target.organizationId },
+          select: { name: true, _count: { select: { managers: true } } },
+        })
+      : null;
 
     // There is no audit table in this app; a log line is the minimum record of
     // who deleted whom and where their keys went.
@@ -449,7 +489,10 @@ export async function action({ request }: ActionFunctionArgs) {
     return data({
       success: true,
       deleted: true,
-      message: `User ${result.email} deleted.` + (keys.length ? ` ${keys.join(", ")}.` : ""),
+      message: `User ${result.email} deleted.` + (keys.length ? ` ${keys.join(", ")}.` : "") +
+        (organization && !organization._count.managers
+          ? ` "${organization.name}" has no manager now, so nobody can sign in for it. Add one under Organizations › Manage › Edit Organization.`
+          : ""),
     });
   }
 
@@ -469,11 +512,24 @@ const roleColor: Record<string, string> = {
   CORPORATE: "bg-amber-100 text-amber-800",
 };
 
+type Organization = ReturnType<typeof useLoaderData<typeof loader>>["organizations"][number];
+
 // ── Create / Edit User ────────────────────────────────────────────────────────
 
 /** Without a user it makes a new account. */
-function UserDialog({ user, onClose, fetcher }: { user?: any; onClose: () => void; fetcher: ReturnType<typeof useFetcher<typeof action>> }) {
+function UserDialog({ user, organizations, onClose, fetcher }: {
+  user?: any; organizations: Organization[]; onClose: () => void; fetcher: ReturnType<typeof useFetcher<typeof action>>;
+}) {
   const [showPw, setShowPw] = useState(false);
+  const [role, setRole] = useState<string>(user?.role ?? "STUDENT");
+  const [email, setEmail] = useState("");
+  const [chosenId, setChosenId] = useState<string | null>(null);
+  // A new account for an organization's contact is most likely for that
+  // organization; of two records with one contact, the one linked to Shopify.
+  const address = email.trim().toLowerCase();
+  const contactOf = address ? organizations.filter((o) => o.contactEmail === address || o.additionalContacts.includes(address)) : [];
+  const suggested = contactOf.find((o) => o.shopifyCustomerId) ?? contactOf[0];
+  const organizationId = chosenId ?? (user ? user.organization?.id : suggested?.id) ?? "";
   const result = fetcher.data as any;
   const busy = fetcher.state !== "idle";
   const label = "block text-sm font-medium text-gray-700";
@@ -494,7 +550,7 @@ function UserDialog({ user, onClose, fetcher }: { user?: any; onClose: () => voi
 
         <label className={label}>
           Email Address <span className="text-red-600">*</span>
-          <input name="email" type="email" required defaultValue={user?.email} placeholder="jane@example.com" className={input} />
+          <input name="email" type="email" required defaultValue={user?.email} onChange={(e) => { if (!user) setEmail(e.target.value); }} placeholder="jane@example.com" className={input} />
         </label>
 
         <div>
@@ -514,12 +570,31 @@ function UserDialog({ user, onClose, fetcher }: { user?: any; onClose: () => voi
 
         <label className={label}>
           Role
-          <select name="role" defaultValue={user?.role ?? "STUDENT"} className={input}>
+          <select name="role" value={role} onChange={(e) => setRole(e.target.value)} className={input}>
             <option value="STUDENT">Student</option>
             <option value="ADMIN">Admin</option>
             <option value="CORPORATE">Corporate</option>
           </select>
         </label>
+
+        {(role === "CORPORATE" || user?.organization) && (
+          <div>
+            <label className={label}>
+              Organization they manage {!user && <span className="text-red-600">*</span>}
+              <select name="organizationId" required={!user} value={organizationId} onChange={(e) => setChosenId(e.target.value)}
+                aria-describedby="organization-hint" className={input}>
+                <option value="">{user ? "None" : "Choose an organization…"}</option>
+                {organizations.map((o) => <option key={o.id} value={o.id}>{describeRecord(o)}</option>)}
+              </select>
+            </label>
+            <p id="organization-hint" className="mt-1.5 text-xs text-gray-600">
+              {!user && organizationId && organizationId === suggested?.id
+                ? "Chosen because this email address is its contact. "
+                : ""}
+              They see this organization's licenses, learners and orders when they sign in.
+            </p>
+          </div>
+        )}
 
         <div className="flex justify-end gap-3 pt-2 border-t border-gray-100">
           <button type="button" onClick={onClose} disabled={busy}
@@ -634,6 +709,7 @@ function DeleteUserDialog({
 
   const licenses: number = user._count?.licenses ?? 0;
   const courses: number = user._count?.progress ?? 0;
+  const managed: { name: string; _count: { managers: number } } | null = user.organization ?? null;
 
   return (
     <Modal busy={busy} error={result?.error} onClose={onClose} title={<><Trash2 size={15} className="text-red-600" /> Delete User</>}>
@@ -657,6 +733,18 @@ function DeleteUserDialog({
             signed out of every device.
           </p>
         </div>
+
+        {managed && (
+          <div className="rounded-lg bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 text-sm space-y-1">
+            <p className="font-semibold">They manage "{managed.name}".</p>
+            <p className="text-[13px]">
+              {managed._count.managers > 1
+                ? "Its other managers can still sign in. "
+                : "Nobody else does, so nobody will be able to sign in for it until you add a manager. "}
+              Its licenses, orders and learners stay as they are.
+            </p>
+          </div>
+        )}
 
         <label className="flex items-start gap-3 rounded-lg border border-gray-200 px-4 py-3 cursor-pointer hover:bg-gray-50 transition-colors">
           <input
@@ -700,7 +788,7 @@ function DeleteUserDialog({
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function UsersPage() {
-  const { users, q, roleFilter, page, totalPages, total } = useLoaderData<typeof loader>();
+  const { users, organizations, q, roleFilter, page, totalPages, total } = useLoaderData<typeof loader>();
   const fetcher = useFetcher<typeof action>();
   // Fresh fetcher per modal open: fetcher.data lingers after a success, which
   // used to auto-close the very next Create/Edit modal 300 ms after opening.
@@ -824,6 +912,17 @@ export default function UsersPage() {
                             <span title="Two-step verification on" className="ml-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-green-100 text-green-800">
                               <ShieldCheck size={10} /> 2-step
                             </span>
+                          )}
+                          {user.organization ? (
+                            <Link to={`/organizations?id=${encodeURIComponent(user.organization.id)}`} aria-label={`${user.email} manages ${user.organization.name}`}
+                              className="mt-1 flex w-max max-w-32 items-start gap-1 whitespace-normal text-xs text-brand-navy hover:underline">
+                              <Building2 size={12} className="mt-0.5 shrink-0" /> <span className="min-w-0 break-words">{user.organization.name}</span>
+                            </Link>
+                          ) : user.role === "CORPORATE" && (
+                            <button type="button" onClick={() => openEdit(user)} aria-label={`Link ${user.email} to an organization`}
+                              className="mt-1 flex w-max max-w-32 items-start gap-1 whitespace-normal text-left text-xs font-medium text-amber-800 underline">
+                              <Building2 size={12} className="mt-0.5 shrink-0" /> No organization yet
+                            </button>
                           )}
                         </td>
 
@@ -1025,8 +1124,8 @@ export default function UsersPage() {
         )}
       </div>
 
-      {showCreate && <UserDialog onClose={() => setShowCreate(false)} fetcher={createFetcher} />}
-      {editUser && <UserDialog user={editUser} onClose={() => setEditUser(null)} fetcher={editFetcher} />}
+      {showCreate && <UserDialog organizations={organizations} onClose={() => setShowCreate(false)} fetcher={createFetcher} />}
+      {editUser && <UserDialog user={editUser} organizations={organizations} onClose={() => setEditUser(null)} fetcher={editFetcher} />}
       {deleteUser && <DeleteUserDialog user={deleteUser} onClose={() => setDeleteUser(null)} onDone={(ok) => setNotice({ ok })} />}
     </div>
   );
