@@ -1,6 +1,6 @@
 import { data, Link, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
-import { getSessionUser } from "../utils/auth.server";
+import { getSessionUser, landingFor } from "../utils/auth.server";
 import { AuthShell, authButton, authLink } from "../components/AuthShell";
 
 /**
@@ -13,7 +13,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   return data(
     {
       path: url.pathname,
-      home: user ? (user.role === "ADMIN" ? "/" : "/student") : "/auth/login",
+      home: user ? landingFor(user.role) : "/auth/login",
     },
     { status: 404 },
   );

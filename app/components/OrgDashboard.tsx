@@ -105,19 +105,64 @@ function OrderHistory({ history: { rows, number, courseId, availability, total }
   );
 }
 
-type DashboardProps = Pick<Inventory, "total"> & { name: string; courses: Inventory["listings"]; history: History; supportEmail: string };
+type DashboardProps = Pick<Inventory, "total"> & {
+  name: string; courses: Inventory["listings"]; history: History; supportEmail: string; ownCourses: boolean;
+};
+
+const mailto = (to: string, subject: string, lines: string[]) =>
+  `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(lines.join("\r\n"))}`;
 
 /** A pre-populated email to IG, for the manager to complete and send. */
 function licenseRequestLink(email: string, organization: string) {
-  const body = [
+  return mailto(email, `Request Additional Licenses - ${organization}`, [
     "Hello,", "", "Our organization would like to request additional course licenses.", "",
     `Organization: ${organization}`, "", "Course:", "Number of additional licenses:", "",
     "Additional information:", "", "Thank you.",
-  ].join("\r\n");
-  return `mailto:${email}?subject=${encodeURIComponent(`Request Additional Licenses - ${organization}`)}&body=${encodeURIComponent(body)}`;
+  ]);
 }
 
-export function OrgDashboard({ name, total, courses, history, supportEmail }: DashboardProps) {
+/** Only for a manager who is a learner as well: the portal's menu has no way to the learner dashboard. */
+const OwnCourses = () => (
+  <p className="text-sm text-gray-600">
+    You also have courses of your own. <Link to="/student" className={link}>Open my courses <ChevronRight size={14} /></Link>
+  </p>
+);
+
+/** The portal of a manager's account that no organization is linked to yet. */
+export function OrgNotLinked({ email, supportEmail, ownCourses }: { email: string; supportEmail: string; ownCourses: boolean }) {
+  const request = mailto(supportEmail, "Link my account to our organization", [
+    "Hello,", "", "Please link my account to our organization.", "",
+    `Account: ${email}`, "Organization:", "Order number (if you have one):", "", "Thank you.",
+  ]);
+  return (
+    <>
+      <div>
+        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Welcome</h1>
+        <p className="text-sm text-gray-600 mt-1">Manage your organization's licenses and learners.</p>
+      </div>
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-[#0b2c50] px-5 py-4 text-white">
+        <div className="min-w-0">
+          <h2 className="text-lg font-bold">Your account isn't linked to an organization yet</h2>
+          <p className="text-sm text-white/90">Once it is, your licenses, learners and orders appear here.</p>
+        </div>
+        <div className="flex flex-wrap gap-3 text-sm font-bold text-brand-navy-deeper">
+          <a href={request} className="rounded-lg bg-[#e8c558] px-5 py-2.5 hover:bg-[#f0d272]">Ask us to link it</a>
+          <Link to="/org" className="rounded-lg bg-white px-5 py-2.5 hover:bg-gray-100">Check again</Link>
+        </div>
+      </section>
+      <section className={`${card} px-5 py-4 text-sm`}>
+        <p>You're signed in as <strong><Email address={email} /></strong>.</p>
+        <p className="mt-1 text-gray-600">
+          If your organization uses another address, sign out and sign in with that one. Or write to{" "}
+          <a href={request} className="font-semibold text-brand-navy underline"><Email address={supportEmail} /></a>.
+        </p>
+      </section>
+      {ownCourses && <OwnCourses />}
+    </>
+  );
+}
+
+export function OrgDashboard({ name, total, courses, history, supportEmail, ownCourses }: DashboardProps) {
   return (
     <>
       <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-3">
@@ -171,6 +216,7 @@ export function OrgDashboard({ name, total, courses, history, supportEmail }: Da
         </div>
         <OrderHistory history={{ ...history, rows: history.rows.slice(0, 5) }} compact />
       </section>
+      {ownCourses && <OwnCourses />}
     </>
   );
 }

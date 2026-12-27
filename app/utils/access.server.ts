@@ -75,3 +75,13 @@ export async function getAccessibleCourseIds(userId: string): Promise<string[]> 
   });
   return licenses.map((l) => l.courseId);
 }
+
+/** Whether the learner dashboard has a course to show this account, so whether a manager is a learner as well. */
+export async function hasOwnCourses(userId: string): Promise<boolean> {
+  const where = { userId, courseId: { in: await getAccessibleCourseIds(userId) } };
+  const [enrollments, progresses] = await Promise.all([
+    prisma.enrollment.count({ where }),
+    prisma.progress.count({ where }),
+  ]);
+  return enrollments + progresses > 0;
+}

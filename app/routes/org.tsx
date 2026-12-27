@@ -4,6 +4,7 @@ import type { ActionFunctionArgs, LinksFunction, LoaderFunctionArgs, MetaFunctio
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../utils/db.server";
 import { requireUser, generateLicenseKey } from "../utils/auth.server";
+import { hasOwnCourses } from "../utils/access.server";
 import { sendSeatInvitationEmail, SUPPORT_EMAIL_ADDRESS } from "../utils/email.server";
 import { lockSeat, revokedFields } from "../utils/license.server";
 import { OPEN_CHARGEBACK, REVOKE_REASON } from "../utils/license";
@@ -17,7 +18,7 @@ import { OrderNumber } from "../components/OrderNumber";
 import { ScrollTable } from "../components/ScrollTable";
 import { Notice } from "../components/Notice";
 import { toFirstField } from "../components/useDraft";
-import { AlsoInBundle, OrgDashboard, OrgOrders, OrgHelp, SummaryCards, ExportLink, useFilters } from "../components/OrgDashboard";
+import { AlsoInBundle, OrgDashboard, OrgOrders, OrgHelp, OrgNotLinked, SummaryCards, ExportLink, useFilters } from "../components/OrgDashboard";
 import {
   LayoutGrid, IdCard, ShoppingCart, HelpCircle, Mail, UserMinus, RotateCcw, X,
 } from "lucide-react";
@@ -60,13 +61,21 @@ const statuses = {
 export async function loader({ request, params }: LoaderFunctionArgs) {
   const user = await requireUser(request);
   const org = await managedOrg(user.id);
+  const section = params.section ?? "dashboard";
+  // Made for a manager, but not linked yet: their portal says so, instead of
+  // leaving them in the individual learner's dashboard.
+  if (!org && user.role === "CORPORATE") {
+    return {
+      org, section: section === "help" ? section : "unlinked",
+      email: user.email, supportEmail: SUPPORT_EMAIL_ADDRESS, ownCourses: await hasOwnCourses(user.id),
+    } as const;
+  }
   if (!org) {
     const message = `You're signed in as ${user.email}, and this account isn't linked to an organization yet. ` +
       `If it should be, write to ${SUPPORT_EMAIL_ADDRESS} and we'll link it.`;
     throw data({ message, otherAccount: true }, { status: 403 });
   }
 
-  const section = params.section ?? "dashboard";
   if (section === "help") return { org, section, supportEmail: SUPPORT_EMAIL_ADDRESS } as const;
   if (section !== "dashboard" && section !== "licenses" && section !== "orders") {
     throw data({ message: "Unknown organization page." }, { status: 404 });
@@ -99,7 +108,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   if (section === "dashboard") {
     return {
       org, section, supportEmail: SUPPORT_EMAIL_ADDRESS, courses: inventory.listings, total: inventory.total,
-      history: orderHistory(inventory.orders, new URLSearchParams()),
+      history: orderHistory(inventory.orders, new URLSearchParams()), ownCourses: await hasOwnCourses(user.id),
     } as const;
   }
 
@@ -372,9 +381,12 @@ export default function OrgPortal() {
   // and the manager may have opened another page before its result arrives.
   const invite = useFetcher<typeof action>();
   return (
-    <DashboardShell items={navItems} organization={view.org.name}>
+    // Licenses and orders only exist for an organization.
+    <DashboardShell items={view.org ? navItems : navItems.filter(item => item.end || item.to === "/org/help")}
+      organization={view.org?.name ?? "Instructional Graphics LLC"}>
       <div className="space-y-4 text-brand-navy-deeper tabular-nums">
         <Notice results={[result, invite.data]} />
+        {view.section === "unlinked" && <OrgNotLinked {...view} />}
         {view.section === "dashboard" && <OrgDashboard name={view.org.name} {...view} />}
         {view.section === "orders" && <OrgOrders {...view} />}
         {view.section === "help" && <OrgHelp email={view.supportEmail} />}

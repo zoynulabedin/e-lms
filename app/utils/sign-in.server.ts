@@ -1,5 +1,5 @@
 import { redirect } from "react-router";
-import { createSession, createSessionCookie, DeviceLimitError } from "./auth.server";
+import { createSession, createSessionCookie, DeviceLimitError, landingFor } from "./auth.server";
 import {
   createPendingCookie,
   isTrustedDevice,
@@ -20,11 +20,6 @@ import { sendNewDeviceCodeEmail } from "./email.server";
  */
 
 export type SignInUser = { id: string; email: string; role: string; mfaEnabledAt: Date | null };
-
-/** Where a role lands after signing in. /student sends a manager without courses of their own on to /org. */
-export function landingFor(role: string): string {
-  return role === "ADMIN" ? "/" : "/student";
-}
 
 /** The second step this sign-in still needs, or null. */
 export async function secondStepFor(request: Request, user: SignInUser): Promise<PendingPurpose | null> {
@@ -70,4 +65,4 @@ export function deviceLimitPayload(err: DeviceLimitError, email: string) {
   };
 }
 
-export { DeviceLimitError };
+export { DeviceLimitError, landingFor };

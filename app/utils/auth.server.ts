@@ -374,14 +374,22 @@ export async function requireUser(request: Request, opts?: RequireUserOptions): 
 }
 
 /**
- * requireUser for admin pages; anyone else goes to /student. An admin without
+ * Where an account starts: an account made for an organization in its portal,
+ * never in the individual learner's dashboard.
+ */
+export function landingFor(role: string): string {
+  return role === "ADMIN" ? "/" : role === "CORPORATE" ? "/org" : "/student";
+}
+
+/**
+ * requireUser for admin pages; anyone else goes to their own. An admin without
  * two-step verification is sent to set it up first: admin access is never
  * granted on a password alone. opts as for requireUser.
  */
 export async function requireAdmin(request: Request, opts?: RequireUserOptions) {
   const user = await requireUser(request, opts);
   if (user.role !== "ADMIN") {
-    throw redirect("/student");
+    throw redirect(landingFor(user.role));
   }
   if (!user.mfaEnabled) {
     throw redirect("/auth/mfa-setup");

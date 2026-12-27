@@ -93,13 +93,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
     return bTime - aTime;
   });
 
-  // An organization manager also gets a way to their licenses from here. One
-  // who isn't learning anything themselves belongs in the organization portal.
+  // This is the individual learner's dashboard. An organization account sees it
+  // only for courses of its own, with a way to its licenses; otherwise it
+  // belongs in the organization portal, linked to an organization or not.
   const managed = await prisma.user.findUnique({
     where: { id: user.id },
     select: { organization: { select: { name: true } } },
   });
-  if (managed?.organization && myCourses.length === 0) return redirect("/org");
+  if ((managed?.organization || user.role === "CORPORATE") && myCourses.length === 0) return redirect("/org");
 
   const hasCertificates = myCourses.some((c) => c.hasCertificate);
 

@@ -27,10 +27,10 @@ orders.push({
   ],
 });
 
-function portal(orgId = "a") {
+function portal(orgId = "a", { role, ownCourses = false } = {}) {
   const org = orgId ? { id: orgId, name: "Demo Academy" } : null;
   const queries = [];
-  const requireUser = () => ({ id: "manager", email: "manager@example.test" });
+  const requireUser = () => ({ id: "manager", email: "manager@example.test", role });
   const prisma = {
     user: { findUnique: ({ where }) => { assert.equal(where.id, "manager"); return { organization: org }; } },
     course: { findMany: ({ where }) => {
@@ -68,7 +68,7 @@ function portal(orgId = "a") {
       },
     },
   };
-  const { loader, default: Page } = loadRoute("org", { requireUser, prisma, SUPPORT_EMAIL_ADDRESS: "support@example.test" });
+  const { loader, default: Page } = loadRoute("org", { requireUser, prisma, hasOwnCourses: () => ownCourses, SUPPORT_EMAIL_ADDRESS: "support@example.test" });
   async function view(path) {
     const request = new Request("https://lms.test" + path);
     const section = new URL(request.url).pathname.split("/")[2];
@@ -165,6 +165,52 @@ test("foreign order and course IDs, unknown sections and missing membership cann
     await assert.rejects(portal(null).view(path), e =>
       e.init.status === 403 && e.data.otherAccount && /signed in as manager@example\.test/.test(e.data.message));
   }
+});
+
+test("an organization account that is not linked yet gets the portal, not the learner dashboard", async () => {
+  const { view, queries } = portal(null, { role: "CORPORATE" });
+  for (const path of ["/org", "/org/licenses", "/org/orders?orderId=foreign"]) {
+    const { html } = await view(path);
+    assert.match(html, /isn&#x27;t linked to an organization yet/);
+    assert.match(html, /signed in as <strong>.*?manager@example\.test/);
+    assert.match(html, /mailto:support@example\.test\?subject=Link%20my%20account.*Account%3A%20manager%40example\.test/);
+    assert.match(html, /ig-logo/);
+    assert.doesNotMatch(html, /href="\/org\/(licenses|orders)|\/student|Demo Academy/);
+  }
+  assert.match((await view("/org/help")).html, /Frequently asked questions/);
+  assert.equal(queries.length, 0);
+});
+
+test("only a manager with courses of their own gets a way to the learner dashboard", async () => {
+  for (const orgId of ["a", null]) {
+    assert.match((await portal(orgId, { role: "CORPORATE", ownCourses: true }).view("/org")).html, /href="\/student"[^>]*>Open my courses/);
+    assert.doesNotMatch((await portal(orgId, { role: "CORPORATE" }).view("/org")).html, /\/student/);
+  }
+});
+
+test("the learner dashboard sends organization accounts without courses to the portal", async () => {
+  const { landingFor } = loadModule("utils/auth.server.ts", {});
+  assert.deepEqual(["ADMIN", "CORPORATE", "STUDENT"].map(landingFor), ["/", "/org", "/student"]);
+  const open = async (role, organization, courseIds = []) => {
+    const { loader } = loadRoute("student.dashboard", {
+      requireUser: () => ({ id: "me", name: "Demo", role }),
+      getAccessibleCourseIds: () => courseIds, SUPPORT_EMAIL_ADDRESS: "", getLatestVideos: () => [],
+      prisma: {
+        progress: { findMany: () => [] }, module: { findMany: () => [] }, lessonProgress: { findMany: () => [] },
+        enrollment: { findMany: () => courseIds.map(courseId => ({ courseId, course: { id: courseId, title: courseId }, enrolledAt: new Date() })) },
+        user: { findUnique: () => ({ organization }) }, course: { findMany: () => [] }, watchVideo: { findMany: () => [] },
+      },
+    });
+    const answer = await loader({ request: new Request("https://lms.test/student") });
+    return answer instanceof Response ? answer.headers.get("Location") : "learner";
+  };
+  const org = { name: "Demo Academy" };
+  assert.equal(await open("CORPORATE", org), "/org");
+  assert.equal(await open("CORPORATE", null), "/org");
+  assert.equal(await open("STUDENT", org), "/org");
+  assert.equal(await open("CORPORATE", org, ["math"]), "learner");
+  // The individual learner's dashboard stays as it is.
+  assert.equal(await open("STUDENT", null), "learner");
 });
 
 test("organization support keeps the configured address and excludes individual links", async () => {

@@ -97,7 +97,9 @@ export async function action({ request }: ActionFunctionArgs) {
       );
     }
 
-    const destination = redirectTo || `${landingFor(user.role)}?toast=welcome`;
+    const landing = landingFor(user.role);
+    // The organization portal greets by name and has no welcome toast.
+    const destination = redirectTo || (landing === "/org" ? landing : `${landing}?toast=welcome`);
 
     // Authenticator code, authenticator set-up (admins) or an emailed code for
     // a browser this account hasn't used: no session until that step passes.
