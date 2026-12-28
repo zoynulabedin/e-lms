@@ -194,11 +194,11 @@ test("the learner dashboard sends organization accounts without courses to the p
   const open = async (role, organization, courseIds = []) => {
     const { loader } = loadRoute("student.dashboard", {
       requireUser: () => ({ id: "me", name: "Demo", role }),
-      getAccessibleCourseIds: () => courseIds, SUPPORT_EMAIL_ADDRESS: "", getLatestVideos: () => [],
+      getAccessibleCourseIds: () => courseIds, SUPPORT_EMAIL_ADDRESS: "",
       prisma: {
         progress: { findMany: () => [] }, module: { findMany: () => [] }, lessonProgress: { findMany: () => [] },
         enrollment: { findMany: () => courseIds.map(courseId => ({ courseId, course: { id: courseId, title: courseId }, enrolledAt: new Date() })) },
-        user: { findUnique: () => ({ organization }) }, course: { findMany: () => [] }, watchVideo: { findMany: () => [] },
+        user: { findUnique: () => ({ organization }) }, course: { findMany: () => [] },
       },
     });
     const answer = await loader({ request: new Request("https://lms.test/student") });
@@ -209,7 +209,7 @@ test("the learner dashboard sends organization accounts without courses to the p
   assert.equal(await open("CORPORATE", null), "/org");
   assert.equal(await open("STUDENT", org), "/org");
   assert.equal(await open("CORPORATE", org, ["math"]), "learner");
-  // The individual learner's dashboard stays as it is.
+  // An individual learner stays on the learner dashboard.
   assert.equal(await open("STUDENT", null), "learner");
 });
 

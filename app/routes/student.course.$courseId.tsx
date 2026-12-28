@@ -2047,7 +2047,7 @@ export default function CourseViewer() {
           } ${sidebarOpen ? "lg:flex" : "lg:hidden"}`}
           style={{ background: "var(--color-brand-navy-deeper)" }}
         >
-          {/* Logo (same asset and treatment as the dashboard sidebar), with the
+          {/* The course brand's logo (the dashboards show the company's), with the
               close control from the design. The course title is no longer
               shown here, so it stays available to screen readers. */}
           <div

@@ -2,14 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Link, Form } from "react-router";
 import {
   LayoutDashboard,
-  GraduationCap,
-  FolderOpen,
   HelpCircle,
   Settings,
   LogOut,
   Key,
   ArrowRight,
-  Youtube,
   ChevronDown,
   Mail,
   Menu,
@@ -19,8 +16,6 @@ import {
 
 export type StudentNavItem =
   | "dashboard"
-  | "my-courses"
-  | "watch"
   | "resources"
   | "help"
   | "browse"
@@ -33,6 +28,20 @@ interface StudentSidebarProps {
   user: { name: string; email: string };
   active: StudentNavItem;
 }
+
+/** Accounts made from an order carry the email address as their name; that is not a name to greet someone by. */
+export const learnerName = (user: { name: string }) => (user.name.includes("@") ? "" : user.name.trim());
+
+/** The company logo in its white box, as in the admin and organization dashboards. */
+function Logo({ className, onClick }: { className: string; onClick?: () => void }) {
+  return (
+    <Link to="/student" onClick={onClick} className={className}>
+      <img src="/ig-logo.jpg" alt="Instructional Graphics LLC" className="w-full rounded-lg bg-white px-2 py-1.5" />
+    </Link>
+  );
+}
+
+const Portal = () => <p className="mt-3 px-2 text-xs font-semibold uppercase tracking-wider text-white">Learner portal</p>;
 
 // ── Internal nav item ───────────────────────────────────────────────────────
 
@@ -51,12 +60,10 @@ function NavItem({
   disabled?: boolean;
   onClick?: () => void;
 }) {
-  const base =
-    "relative w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors";
   if (disabled) {
     return (
       <span
-        className={`${base} text-white/35 cursor-not-allowed`}
+        className={`${NAV_LINK} text-white/35 cursor-not-allowed`}
         title="Coming soon"
       >
         <Icon size={18} />
@@ -68,10 +75,9 @@ function NavItem({
     <Link
       to={to ?? "#"}
       onClick={onClick}
-      className={`${base} ${
-        active
-          ? "bg-brand-green-dark text-white font-semibold"
-          : "text-white/75 hover:bg-brand-green-dark hover:text-white"
+      aria-current={active ? "page" : undefined}
+      className={`${NAV_LINK} ${
+        active ? "bg-[#2b62b5] text-white font-semibold" : "text-white/90 hover:bg-white/10"
       }`}
     >
       <Icon size={18} />
@@ -82,8 +88,7 @@ function NavItem({
 
 // ── Shared sidebar content (desktop aside + mobile drawer) ──────────────────
 
-const NAV_LINK =
-  "relative w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors";
+const NAV_LINK = "w-full flex items-center gap-3 px-3 py-2 rounded-lg text-base transition-colors";
 
 function SidebarContent({
   active,
@@ -95,49 +100,21 @@ function SidebarContent({
   onNavigate?: () => void;
   /**
    * The mobile drawer has no top-bar profile menu, so it lists Settings - and,
-   * when the learner has earned one, Certificates - here instead. The five
-   * course-navigation items above are deliberately fixed; these two are the
-   * phone stand-in for the header menu, not additions to that list.
+   * when the learner has earned one, Certificates - here instead. The menu
+   * itself is deliberately short, like the organization portal's; these two
+   * are the phone stand-in for the header menu, not additions to that list.
    */
   showSettings?: boolean;
   showCertificates?: boolean;
 }) {
   return (
     <>
-      <nav className="flex-1 min-h-0 overflow-y-auto px-4 pt-6 pb-6 space-y-1">
+      <nav aria-label="Learner portal" className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-0.5">
         <NavItem
           icon={LayoutDashboard}
           label="Dashboard"
           to="/student"
           active={active === "dashboard"}
-          onClick={onNavigate}
-        />
-        <NavItem
-          icon={GraduationCap}
-          label="My Course"
-          to="/student#my-courses"
-          active={active === "my-courses"}
-          onClick={onNavigate}
-        />
-        <a
-          href="https://www.youtube.com/@TeachMeLikeATot"
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={onNavigate}
-          className={`${NAV_LINK} ${
-            active === "watch"
-              ? "bg-brand-green-dark text-white font-semibold"
-              : "text-white/75 hover:bg-brand-green-dark hover:text-white"
-          }`}
-        >
-          <Youtube size={18} />
-          Watch &amp; Learn
-        </a>
-        <NavItem
-          icon={FolderOpen}
-          label="Resources"
-          to="/student/resources"
-          active={active === "resources"}
           onClick={onNavigate}
         />
         <NavItem
@@ -165,25 +142,10 @@ function SidebarContent({
             onClick={onNavigate}
           />
         )}
-
-        {/* Gated like Settings above it: the drawer has no profile menu, so
-            the phone needs it here. On desktop the profile menu already carries
-            Sign Out, and the left menu stays at its five fixed items. */}
-        {showSettings && (
-          <Form method="post" action="/auth/logout">
-            <button
-              type="submit"
-              className={`${NAV_LINK} text-white/75 hover:bg-brand-green-dark hover:text-white`}
-            >
-              <LogOut size={18} />
-              Sign Out
-            </button>
-          </Form>
-        )}
       </nav>
 
-      {/* License key callout — pinned to the bottom */}
-      <div className="mt-auto shrink-0 mx-4 mb-6 rounded-xl bg-brand-mustard/15 border border-brand-mustard/40 p-4">
+      {/* License key callout and Sign out, pinned to the bottom */}
+      <div className="mt-auto shrink-0 mx-3 rounded-xl bg-brand-mustard/15 border border-brand-mustard/40 p-4">
         <div className="flex items-center gap-2 mb-2">
           <Key size={16} className="text-brand-mustard" />
           <p className="text-sm font-bold text-white">Have a License Key?</p>
@@ -201,6 +163,12 @@ function SidebarContent({
           <ArrowRight size={12} />
         </Link>
       </div>
+      <Form method="post" action="/auth/logout" className="shrink-0 px-3 py-4">
+        <button type="submit" className={`${NAV_LINK} text-white hover:bg-white/10`}>
+          <LogOut size={18} />
+          Sign out
+        </button>
+      </Form>
     </>
   );
 }
@@ -209,16 +177,10 @@ function SidebarContent({
 
 export function StudentSidebar({ active }: StudentSidebarProps) {
   return (
-    <aside className="hidden lg:flex w-72 shrink-0 h-screen sticky top-0 bg-brand-navy-deeper border-r border-white/10 flex-col">
-      {/* Logo */}
-      <div className="border-b border-white/10">
-        <Link to="/student" className="flex items-center group">
-          <img
-            src="/std-dashboard-img/Logo.png"
-            alt="Teach Me Like a Tot"
-            className="h-32 w-auto object-contain"
-          />
-        </Link>
+    <aside className="hidden lg:flex w-60 shrink-0 h-screen sticky top-0 bg-[#062642] flex-col">
+      <div className="p-4 pb-2">
+        <Logo className="block" />
+        <Portal />
       </div>
       <SidebarContent active={active} />
     </aside>
@@ -248,14 +210,8 @@ export function StudentMobileTopbar({
 
   return (
     <>
-      <div className="lg:hidden bg-brand-navy-deeper border-b border-white/10 pr-3 flex items-center justify-between sticky top-0 z-30">
-        <Link to="/student" className="flex items-center">
-          <img
-            src="/std-dashboard-img/Logo.png"
-            alt="Teach Me Like a Tot"
-            className="h-16 w-auto object-contain"
-          />
-        </Link>
+      <div className="lg:hidden bg-[#062642] pl-4 pr-3 py-2 flex items-center justify-between sticky top-0 z-30">
+        <Logo className="block w-44" />
         <button
           type="button"
           onClick={() => setOpen(true)}
@@ -284,26 +240,23 @@ export function StudentMobileTopbar({
           role="dialog"
           aria-modal="true"
           aria-label="Menu"
-          className={`absolute inset-y-0 left-0 w-[85vw] max-w-xs bg-brand-navy-deeper border-r border-white/10 shadow-2xl flex flex-col transition-transform duration-200 ease-out ${
+          className={`absolute inset-y-0 left-0 w-[85vw] max-w-xs bg-[#062642] shadow-2xl flex flex-col transition-transform duration-200 ease-out ${
             open ? "translate-x-0" : "-translate-x-full"
           }`}
         >
-          <div className="flex items-center justify-between border-b border-white/10 pr-2">
-            <Link to="/student" onClick={() => setOpen(false)} className="flex items-center">
-              <img
-                src="/std-dashboard-img/Logo.png"
-                alt="Teach Me Like a Tot"
-                className="h-20 w-auto object-contain"
-              />
-            </Link>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              aria-label="Close menu"
-              className="w-10 h-10 rounded-lg flex items-center justify-center text-white/80 hover:bg-white/10 transition-colors"
-            >
-              <X size={22} />
-            </button>
+          <div className="p-4 pb-2">
+            <div className="flex items-center gap-2">
+              <Logo className="block min-w-0 flex-1" onClick={() => setOpen(false)} />
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label="Close menu"
+                className="-mr-2 w-10 h-10 shrink-0 rounded-lg flex items-center justify-center text-white/80 hover:bg-white/10 transition-colors"
+              >
+                <X size={22} />
+              </button>
+            </div>
+            <Portal />
           </div>
           <SidebarContent
             active={active}
@@ -323,16 +276,19 @@ export function StudentTopbar({
   user,
   title,
   subtitle,
+  organization,
   certificatesEnabled = false,
 }: {
   user: { name: string; email: string };
   title?: React.ReactNode;
   subtitle?: React.ReactNode;
+  /** Shown instead of the learner's own name, for an account that manages an organization. */
+  organization?: string | null;
   /**
    * Shows "My Certificates" in the profile menu. It lives here rather than in
-   * the left sidebar because that menu is deliberately fixed at five items
-   * (Dashboard, My Course, Watch & Learn, Resources, Help & Support), and
-   * /student/certificates otherwise has no inbound link at all.
+   * the left sidebar because that menu is deliberately fixed at two items
+   * (Dashboard, Help & Support), and /student/certificates otherwise has no
+   * inbound link at all.
    */
   certificatesEnabled?: boolean;
 }) {
@@ -359,13 +315,17 @@ export function StudentTopbar({
   }, [open]);
 
   return (
-    <div className="hidden lg:flex items-center justify-between gap-4 px-8 py-4 border-b border-brand-beige-dark bg-[#FAEDE8] sticky top-0 z-20">
-      {/* Left: optional title/subtitle */}
+    <div className="hidden lg:flex items-center justify-between gap-4 px-6 py-2 border-b border-gray-200 bg-white sticky top-0 z-20">
+      {/* Left: the page's title, or else whose dashboard this is */}
       <div className="min-w-0 flex-1">
-        {title && (
+        {title ? (
           <h1 className="font-display text-2xl xl:text-3xl text-brand-navy leading-tight truncate">
             {title}
           </h1>
+        ) : (
+          <p className="font-bold text-brand-navy truncate">
+            {organization ?? (learnerName(user) || "Instructional Graphics LLC")}
+          </p>
         )}
         {subtitle && (
           <p className="text-black text-sm mt-0.5 truncate">
