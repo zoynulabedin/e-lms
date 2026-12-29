@@ -122,7 +122,7 @@ test("license filters narrow the list, while the cards count every license of th
   assert.ok(html.includes('href="/org/export?report=inventory&amp;courseId=math&amp;orderId=second&amp;status=INVITED"'));
   const learners = await view("/org/licenses?tab=learners&status=INVITED");
   assert.match(learners.html, /reserved@example.test.*Resend.*Cancel invitation.*1 license · 1 learner/s);
-  assert.doesNotMatch(JSON.stringify(data), /LIC-ABCD-ABCD|#999/);
+  assert.doesNotMatch(JSON.stringify(data), /#999/);
   const available = await view("/org/licenses?status=AVAILABLE");
   assert.equal(available.data.licenses.length, 1);
   assert.doesNotMatch(available.html, /reserved@example.test/);
@@ -130,6 +130,39 @@ test("license filters narrow the list, while the cards count every license of th
   assert.match(all.html, /Student.*Active.*40%.*Revoke access/s);
   assert.match(all.html, /<option value="AVAILABLE">Available/);
   assert.doesNotMatch(all.html, /My learning|href="\/student/);
+});
+
+test("a manager sees full keys in the license inventory and nowhere else", async () => {
+  const { view, csv, queries } = portal();
+  const { data, html } = await view("/org/licenses");
+  assert.deepEqual(data.licenses.map(l => l.key), Array(3).fill("LIC-ABCD-ABCD-1001"));
+  assert.match(html, /LIC-ABCD-ABCD-1001/);
+  assert.equal(queries.at(-1).organizationId, "a");
+  // Not in the data of the other pages either, which the browser receives as well.
+  for (const path of ["/org", "/org/orders", "/org/help", "/org/licenses?tab=learners"]) {
+    const page = await view(path);
+    assert.doesNotMatch(JSON.stringify(page.data) + page.html, /ABCD/, path);
+  }
+  for (const report of ["inventory", "learners", "orders"]) {
+    assert.doesNotMatch((await csv(`report=${report}`)).join(), /ABCD/, report);
+  }
+  // Someone without an organization, such as a learner, is refused before any license is read.
+  const learner = portal(null, { role: "STUDENT" });
+  for (const read of [() => learner.view("/org/licenses"), () => learner.csv("report=inventory")]) {
+    await assert.rejects(read(), e => e.init.status === 403 && !/ABCD/.test(JSON.stringify(e.data)));
+  }
+  assert.equal(learner.queries.length, 0);
+  const { headers } = loadRoute("org", {});
+  assert.equal(headers()["Cache-Control"], "private, no-store");
+});
+
+test("the invitation form takes an uploaded list, and the file itself is never sent", async () => {
+  const { html } = await portal().view("/org/licenses");
+  const input = html.match(/<input type="file"[^>]*>/)[0];
+  assert.match(input, /accept="\.csv,\.txt,/);
+  assert.doesNotMatch(input, /name=/);
+  assert.match(html, /<label[^>]*>.*Upload a list \(CSV or text file\)/s);
+  assert.match(html, /ig-logo-official\.png/);
 });
 
 test("a course bundle has its own card, filter and name, and its licenses are not counted twice", async () => {

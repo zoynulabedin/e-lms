@@ -42,7 +42,8 @@ export async function loader(args: LoaderFunctionArgs) {
   } else if (view.section === "licenses") {
     rows = [
       ["License", "Order", "Order Date", "Course", "Bundle", "Assigned Learner", "Email", "Status"],
-      ...view.licenses.map((l) => [l.label, l.order, day(l.date), l.course, l.bundle, l.name, l.email, label(l.state)]),
+      // Full keys stay on the page: a file is easily passed on, and an unused key works for whoever has it.
+      ...view.licenses.map((l) => [`LIC-••••-••••-${l.key?.slice(-4)}`, l.order, day(l.date), l.course, l.bundle, l.name, l.email, label(l.state)]),
     ];
   } else {
     throw new Response("Unknown report", { status: 404 });

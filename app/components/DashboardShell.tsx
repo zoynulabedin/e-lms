@@ -52,7 +52,10 @@ export function DashboardShell({ items, children, admin, organization }: Props) 
       >
         <div className="p-4 pb-2">
           <div className="flex items-center gap-2">
-            <img src="/ig-logo.jpg" alt="Instructional Graphics LLC" className="min-w-0 flex-1 rounded-lg bg-white px-2 py-1.5" />
+            {/* The client's final logo, for the organization portal; it has no margin of its own. */}
+            {organization
+              ? <img src="/ig-logo-official.png" alt="Instructional Graphics LLC" className="min-w-0 flex-1 rounded-lg bg-white px-4 py-2.5" />
+              : <img src="/ig-logo.jpg" alt="Instructional Graphics LLC" className="min-w-0 flex-1 rounded-lg bg-white px-2 py-1.5" />}
             <button type="button" aria-label="Close menu" className="-mr-2 p-2.5 md:hidden" onClick={closeMenu}>
               <X size={18} />
             </button>

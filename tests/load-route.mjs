@@ -17,7 +17,8 @@ export const loadRoute = (name, services) => loadModule(`routes/${name}.tsx`, se
 export function loadModule(path, services, packages = {}) {
   function load(url) {
     const filename = fileURLToPath(url);
-    const { outputText } = ts.transpileModule(readFileSync(url, "utf8"), {
+    // Styles and "import.meta.env" exist only in the Vite build.
+    const { outputText } = ts.transpileModule(readFileSync(url, "utf8").replaceAll("import.meta.env", "({})"), {
       fileName: filename,
       compilerOptions: {
         module: ts.ModuleKind.CommonJS,
@@ -29,6 +30,7 @@ export function loadModule(path, services, packages = {}) {
     const exports = {};
     compileFunction(outputText, ["exports", "require"], { filename })(exports, (id) => {
       if (id.endsWith(".server")) return services;
+      if (id.endsWith(".css")) return {};
       if (!id.startsWith(".")) return packages[id] ?? require(id);
       const path = new URL(id + ".ts", url);
       return load(existsSync(path) ? path : new URL(id + ".tsx", url));

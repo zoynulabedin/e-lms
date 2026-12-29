@@ -14,6 +14,7 @@ import { useMemo } from "react";
 import type { Route } from "./+types/root";
 import "./app.css";
 import { AuthShell, authButton, authLink } from "./components/AuthShell";
+import { OrgError } from "./components/OrgError";
 
 export function headers() {
   return {
@@ -178,6 +179,10 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
     const where = `${location.pathname}${location.search}`;
     console.error(`[app] ${errorId} error at ${where}:`, error);
   }, [errorId, isUnexpected, location.pathname, location.search, error]);
+
+  // Only the organization portal names an organization, and only to its manager.
+  const organization = isRouteErrorResponse(error) && (error.data as { organization?: string } | null)?.organization;
+  if (organization) return <OrgError organization={organization} message={message} />;
 
   return (
     <AuthShell wide title={title} subtitle={message}>

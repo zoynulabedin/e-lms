@@ -6,10 +6,7 @@
  * word is a slip and stays in the list, for the caller to refuse.
  */
 export function readAddresses(raw: unknown): string[] {
-  const lines = String(raw ?? "")
-    .toLowerCase()
-    .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060]/g, "") // invisible, copied along
-    .split("\n");
+  const lines = clean(String(raw ?? "")).split("\n");
   const words = lines.flatMap((line) => {
     if (line.includes("\t")) return wordsOf(line).filter(isAddress);
     const parts = line.split(/[<>]/); // outside, inside, outside, ...
@@ -21,6 +18,29 @@ export function readAddresses(raw: unknown): string[] {
   });
   return [...new Set(words)];
 }
+
+/**
+ * The addresses already entered together with those of an uploaded list, which
+ * has one learner per row, with or without other columns and a header row.
+ * `rows` are the numbers of the rows without any address, to look at again.
+ */
+export function addFromFile(entered: string, text: string): { emails: string[]; added: number; rows: number[] } | null {
+  if (text.includes("\0")) return null; // an Excel workbook or another file that is not plain text
+  const before = readAddresses(entered);
+  const rows: number[] = [];
+  const found = clean(text).split(/\r\n?|\n/).flatMap((row, i) => {
+    const words = wordsOf(row).filter(isAddress);
+    const complete = words.filter((word) => word.includes("@"));
+    // The first row without an address is the header.
+    if (!words.length && i > 0 && /[\p{L}\p{N}]/u.test(row)) rows.push(i + 1);
+    return complete.length ? complete : words;
+  });
+  const emails = [...new Set([...before, ...found])];
+  return { emails, added: emails.length - before.length, rows };
+}
+
+/** In lower case, without the invisible characters that are copied along. */
+const clean = (text: string) => text.toLowerCase().replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, "");
 
 /** Not a name. Also true for an address whose "@" was forgotten: that must not go unnoticed. */
 const isAddress = (word: string) => /@|\.\p{L}{2,}$/u.test(word);
